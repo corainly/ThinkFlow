@@ -33,8 +33,11 @@ def assemble_report(ctx, partial=False) -> str:
     sub = " · ".join(x for x in (u.get("subject"), u.get("topic"),
                                   u.get("question_type"), u.get("difficulty")) if x)
     if sub:
-        L.append("> {} ｜ {}".format(sub,
-                  datetime.now().strftime("%Y年%m月%d日 %H:%M")))
+        # 注意：不要用含中文的 strftime 格式串——Windows 英文 locale 下会
+        # 触发 UnicodeEncodeError('locale' codec can't encode ...)（GitHub CI 上就是这么炸的）
+        _n = datetime.now()
+        _stamp = "%d年%d月%d日 %02d:%02d" % (_n.year, _n.month, _n.day, _n.hour, _n.minute)
+        L.append("> {} ｜ {}".format(sub, _stamp))
         L.append("")
     if mode != "online":
         L.append("*离线演示 · 内置示例数据；配置大模型 API 后即为真实求解*")
