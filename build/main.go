@@ -22,6 +22,9 @@ import (
 //go:embed sidecar/thinkflow-server.exe
 var sidecarBin []byte
 
+//go:embed icon.ico
+var iconICO []byte
+
 const startPort = 8765
 
 var proc *exec.Cmd
@@ -62,18 +65,59 @@ func main() {
 		Name:        "ThinkFlow",
 		Description: "启思 · 学科问题求解",
 	})
+
+	// 初始尺寸按主屏「工作区」算（已扣掉任务栏），避免小屏 / 高分屏上开出去
+	w, h := fitToScreen(app)
+	logf("窗口尺寸 %dx%d", w, h)
+
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:     "启思 ThinkFlow",
-		URL:       url,
-		Width:     1360,
-		Height:    900,
-		MinWidth:  1000,
-		MinHeight: 680,
+		Title:           "启思 ThinkFlow",
+		URL:             url,
+		Width:           w,
+		Height:          h,
+		MinWidth:        840,
+		MinHeight:       560,
+		Icon:            iconICO,
+		InitialPosition: application.WindowCentered,
 	})
 
 	if err := app.Run(); err != nil {
 		logf("窗口退出: %v", err)
 	}
+}
+
+// fitToScreen 依据主屏可用区域算初始尺寸：先保证不超出屏幕，再尽量够大。
+func fitToScreen(app *application.App) (int, int) {
+	const wantW, wantH = 1160, 720
+	const margin = 80 // 四周留白，别贴着任务栏和屏幕边缘
+
+	w, h := wantW, wantH
+
+	screen := app.Screen.GetPrimary()
+	if screen == nil {
+		return w, h
+	}
+
+	wa := screen.WorkArea
+	if wa.Width > 200 {
+		if max := wa.Width - margin; w > max {
+			w = max
+		}
+	}
+	if wa.Height > 200 {
+		if max := wa.Height - margin; h > max {
+			h = max
+		}
+	}
+
+	// 屏幕极小时不再往下压，否则内容没法看
+	if w < 840 {
+		w = 840
+	}
+	if h < 560 {
+		h = 560
+	}
+	return w, h
 }
 
 // freePort 从 start 开始找一个能绑的端口，避免和用户已经开着的服务撞车
