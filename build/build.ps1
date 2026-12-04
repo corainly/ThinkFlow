@@ -17,7 +17,7 @@ Copy-Item build\dist-py\thinkflow-server.exe build\sidecar\thinkflow-server.exe 
 
 Write-Host "==> 2/4 Windows 资源（图标 + 版本信息）" -ForegroundColor Cyan
 Push-Location build
-go run github.com/tc-hib/go-winres@latest simply --icon ../assets/icon.ico --product-name "ThinkFlow" --product-version $Version --file-version $Version --description "启思 · 学科问题求解"
+go run github.com/tc-hib/go-winres@latest simply --arch $Arch --icon ../assets/icon.ico --manifest gui --product-name "ThinkFlow" --product-version $Version --file-version $Version --file-description "启思 ThinkFlow"
 
 Write-Host "==> 3/4 编译桌面壳 GOARCH=$Arch" -ForegroundColor Cyan
 $env:GOOS = "windows"; $env:GOARCH = $Arch; $env:CGO_ENABLED = "0"

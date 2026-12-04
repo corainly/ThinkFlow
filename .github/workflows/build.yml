@@ -64,14 +64,17 @@ jobs:
 
       - name: 生成图标与版本资源
         working-directory: build
+        env:
+          GOARCH: ${{ matrix.arch }}
         run: >
           go run github.com/tc-hib/go-winres@latest simply
+          --arch ${{ matrix.arch }}
           --icon ../assets/icon.ico
-          --manifest main.exe.manifest
+          --manifest gui
           --product-name ThinkFlow
           --product-version $env:APP_VERSION
           --file-version $env:APP_VERSION
-          --description "启思 · 学科问题求解"
+          --file-description "启思 ThinkFlow"
 
       - name: 编译桌面壳
         working-directory: build
