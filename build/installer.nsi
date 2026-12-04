@@ -14,15 +14,30 @@ Unicode true
 !define APPNAME_CN "启思 ThinkFlow"
 !define PUBLISHER "corainly"
 
+; 相对当前工作目录不可靠（CI 在仓库根跑 makensis），统一按脚本所在目录推算
+!define STAGE "${__FILEDIR__}\.."
+
+; CI 产出 ThinkFlow-<arch>.exe，本地脚本产出 ThinkFlow.exe，两种都认
+!if /FileExists "${STAGE}\dist\ThinkFlow-${ARCH}.exe"
+  !define APPEXE "ThinkFlow-${ARCH}.exe"
+!else
+  !define APPEXE "ThinkFlow.exe"
+!endif
+
 Name "${APPNAME_CN}"
-OutFile "..\dist\ThinkFlow-${ARCH}-setup.exe"
-InstallDir "$PROGRAMFILES64\${APPNAME}"
+OutFile "${STAGE}\dist\ThinkFlow-${ARCH}-setup.exe"
+
+!if "${ARCH}" == "386"
+  InstallDir "$PROGRAMFILES\${APPNAME}"
+!else
+  InstallDir "$PROGRAMFILES64\${APPNAME}"
+!endif
 InstallDirRegKey HKLM "Software\${APPNAME}" "InstallDir"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 
-!define MUI_ICON "..\assets\icon.ico"
-!define MUI_UNICON "..\assets\icon.ico"
+!define MUI_ICON "${STAGE}\assets\icon.ico"
+!define MUI_UNICON "${STAGE}\assets\icon.ico"
 !define MUI_ABORTWARNING
 
 !insertmacro MUI_PAGE_WELCOME
@@ -37,7 +52,7 @@ SetCompressor /SOLID lzma
 
 Section "主程序" SecMain
   SetOutPath "$INSTDIR"
-  File "..\dist\ThinkFlow.exe"
+  File "${STAGE}\dist\${APPEXE}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateDirectory "$SMPROGRAMS\${APPNAME_CN}"
   CreateShortCut "$SMPROGRAMS\${APPNAME_CN}\${APPNAME_CN}.lnk" "$INSTDIR\ThinkFlow.exe" "" "$INSTDIR\ThinkFlow.exe" 0

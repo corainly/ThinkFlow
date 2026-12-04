@@ -22,7 +22,8 @@ go run github.com/tc-hib/go-winres@latest simply --arch $Arch --icon ../assets/i
 Write-Host "==> 3/4 编译桌面壳 GOARCH=$Arch" -ForegroundColor Cyan
 $env:GOOS = "windows"; $env:GOARCH = $Arch; $env:CGO_ENABLED = "0"
 go get github.com/wailsapp/wails/v3/pkg/application@latest
-go build -trimpath -ldflags "-H windowsgui -s -w" -o ..\dist\ThinkFlow.exe .
+go build -trimpath -ldflags "-H windowsgui -s -w" -o ..\dist\ThinkFlow-$Arch.exe .
+Copy-Item "..\dist\ThinkFlow-$Arch.exe" "..\dist\ThinkFlow.exe" -Force
 Pop-Location
 
 Write-Host "==> 4/4 安装包 (NSIS)" -ForegroundColor Cyan
