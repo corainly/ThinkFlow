@@ -62,7 +62,7 @@ func main() {
 		Name:        "ThinkFlow",
 		Description: "启思 · 学科问题求解",
 	})
-	app.NewWebviewWindowWithOptions(application.WebviewWindowOptions{
+	app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:     "启思 ThinkFlow",
 		URL:       url,
 		Width:     1360,

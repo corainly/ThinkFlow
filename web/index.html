@@ -15,6 +15,7 @@
 <script defer src="/plot.js?v=23"></script>
 <script defer src="/kb.js?v=12"></script>
 <script defer src="/kp.js?v=5"></script>
+  <link rel="stylesheet" href="/setup.css">
 </head>
 <body>
 <header>
@@ -241,5 +242,41 @@
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script src="/app.js?v=26"></script>
+
+<!-- 首次启动：教材准备（只在打包版、本地还没有教材 PDF 时出现） -->
+<div id="setupMask" class="setup-mask">
+  <div class="setup-card">
+    <h2>先准备教材</h2>
+    <p class="setup-sub">「课本」页用的是人教版《物理 必修 第一册》电子版。仓库里不带这份 PDF，第一次启动把它放进来，之后不再问。</p>
+
+    <div class="setup-opt">
+      <h3>从镜像下载 <span class="setup-tag">推荐</span></h3>
+      <p>约 13 MB，8 路并发，一般十几秒。</p>
+      <button class="setup-btn" data-dl>开始下载</button>
+      <button class="setup-btn ghost" data-cancel style="display:none">取消</button>
+    </div>
+
+    <div class="setup-opt">
+      <h3>用我自己的 PDF <span class="setup-tag alt">离线</span></h3>
+      <p>电脑里已经有这份教材，直接选它。</p>
+      <button class="setup-btn ghost" data-file>选择文件</button>
+      <input type="file" accept="application/pdf,.pdf" hidden>
+    </div>
+
+    <div class="setup-progress">
+      <div class="setup-bar"><i></i></div>
+      <div class="setup-meta"><span data-pct>0%</span><span data-size></span><span data-speed></span></div>
+    </div>
+    <div class="setup-err"></div>
+    <div class="setup-ok">教材已就绪，正在进入…</div>
+
+    <div class="setup-foot">
+      <span style="font-size:12px;color:var(--muted,#666b76)">不装也不影响其它功能</span>
+      <button class="setup-skip">先跳过</button>
+    </div>
+  </div>
+</div>
+
+  <script defer src="/setup.js"></script>
 </body>
 </html>
