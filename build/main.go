@@ -64,6 +64,7 @@ func main() {
 	app := application.New(application.Options{
 		Name:        "ThinkFlow",
 		Description: "启思 · 学科问题求解",
+		Icon:        iconICO,
 	})
 
 	// 初始尺寸按主屏「工作区」算（已扣掉任务栏），避免小屏 / 高分屏上开出去
@@ -77,7 +78,6 @@ func main() {
 		Height:          h,
 		MinWidth:        840,
 		MinHeight:       560,
-		Icon:            iconICO,
 		InitialPosition: application.WindowCentered,
 	})
 
