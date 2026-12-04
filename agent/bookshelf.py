@@ -24,8 +24,12 @@ PDF_URL = (
     "%2520%25E7%25AC%25AC%25E4%25B8%2580%25E5%2586%258C-2.pdf%22"
 )
 
-CHUNK_THREADS = 8          # 8 路 Range 并发，家用宽带基本能跑满
+CHUNK_THREADS = 4          # 4 路 Range 并发，慢网下比 8 路稳
 MIN_VALID_BYTES = 1024 * 1024   # 小于 1MB 认为是坏文件
+
+# 直连 opener：显式忽略 http_proxy / https_proxy。
+# 华为云这类国内镜像走代理没有意义，用户机器代理一抖就 urlopen timeout。
+_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 _lock = threading.Lock()
 _progress = {"state": "idle", "done": 0, "total": 0, "error": "", "started": 0}
@@ -73,19 +77,26 @@ def status():
 
 def _probe_size(url):
     """先探一下总大小。支持 Range 就顺手确认服务器能不能分段。"""
-    req = urllib.request.Request(url, headers={
-        "Range": "bytes=0-0",
-        "User-Agent": "ThinkFlow/1.0",
-    })
-    with urllib.request.urlopen(req, timeout=30) as r:
-        cr = r.headers.get("Content-Range") or ""
-        if "/" in cr:
-            try:
-                return int(cr.rsplit("/", 1)[1]), True
-            except ValueError:
-                pass
-        n = r.headers.get("Content-Length")
-        return (int(n) if n else 0), False
+    last = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers={
+                "Range": "bytes=0-0",
+                "User-Agent": "ThinkFlow/1.0",
+            })
+            with _NO_PROXY.open(req, timeout=60) as r:
+                cr = r.headers.get("Content-Range") or ""
+                if "/" in cr:
+                    try:
+                        return int(cr.rsplit("/", 1)[1]), True
+                    except ValueError:
+                        pass
+                n = r.headers.get("Content-Length")
+                return (int(n) if n else 0), False
+        except Exception as e:              # noqa: BLE001
+            last = e
+            time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError("连不上镜像（%s）" % last)
 
 
 def _set(**kw):
@@ -115,30 +126,45 @@ def _ticker(stop):
 
 
 def _fetch_range(url, start, end, tmp, cancel):
-    req = urllib.request.Request(url, headers={
-        "Range": "bytes=%d-%d" % (start, end),
-        "User-Agent": "ThinkFlow/1.0",
-    })
-    with urllib.request.urlopen(req, timeout=60) as r:
-        if r.status not in (200, 206):
-            raise RuntimeError("服务器返回 %s" % r.status)
-        with open(tmp, "r+b") as f:
-            f.seek(start)
-            pos = start
-            while pos <= end:
-                if cancel.is_set():
-                    raise RuntimeError("已取消")
-                want = min(65536, end - pos + 1)
-                buf = r.read(want)
-                if not buf:
-                    break
-                f.write(buf)
-                pos += len(buf)
-                _add_done(len(buf))
-                if _progress["total"]:
-                    _set(percent=round(_progress["done"] * 100.0 / _progress["total"], 1))
-    if pos <= end:
-        raise RuntimeError("连接提前结束（%d/%d）" % (pos, end + 1))
+    """下完 [start, end] 这一段；中途断了就回退进度、整段重取。"""
+    last = None
+    for attempt in range(3):
+        written = 0
+        try:
+            req = urllib.request.Request(url, headers={
+                "Range": "bytes=%d-%d" % (start, end),
+                "User-Agent": "ThinkFlow/1.0",
+            })
+            with _NO_PROXY.open(req, timeout=90) as r:
+                if r.status not in (200, 206):
+                    raise RuntimeError("服务器返回 %s" % r.status)
+                with open(tmp, "r+b") as f:
+                    f.seek(start)
+                    pos = start
+                    while pos <= end:
+                        if cancel.is_set():
+                            raise RuntimeError("已取消")
+                        want = min(65536, end - pos + 1)
+                        buf = r.read(want)
+                        if not buf:
+                            break
+                        f.write(buf)
+                        pos += len(buf)
+                        written += len(buf)
+                        _add_done(len(buf))
+                        if _progress["total"]:
+                            _set(percent=round(_progress["done"] * 100.0 / _progress["total"], 1))
+            if pos > end:
+                return
+            raise RuntimeError("连接提前结束（%d/%d）" % (pos, end + 1))
+        except Exception as e:              # noqa: BLE001
+            if cancel.is_set():
+                raise RuntimeError("已取消")
+            if written:
+                _add_done(-written)
+            last = e
+            time.sleep(1.2 * (attempt + 1))
+    raise RuntimeError("分段下载失败：%s" % last)
 
 
 def _run(url):
@@ -180,9 +206,9 @@ def _run(url):
             if errs:
                 raise RuntimeError(errs[0])
         else:
-            with urllib.request.urlopen(
+            with _NO_PROXY.open(
                     urllib.request.Request(url, headers={"User-Agent": "ThinkFlow/1.0"}),
-                    timeout=60) as r, open(tmp, "r+b") as f:
+                    timeout=90) as r, open(tmp, "r+b") as f:
                 f.seek(0)
                 while True:
                     if _cancel.is_set():
