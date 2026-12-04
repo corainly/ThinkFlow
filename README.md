@@ -87,11 +87,35 @@ assets/      图标等静态资源
 
 ## 桌面版
 
-`build/` 下是 Wails v3 的壳：Go 负责开窗口、起停 Python 后端；窗口直接连本地端口的服务，所以界面和浏览器里完全一样。
+Release 页有现成的 Windows 单文件 exe，双击就行，不需要装 Python。
 
-打包脚本在 `build/build.ps1`，CI 在 `.github/workflows/build.yml`，Windows 三个架构（amd64 / arm64 / 386）各出一份，每份都有单文件 exe 和 NSIS 安装包。产物在 Release 页。
+壳用 Wails v3 写，Go 只做三件事：把内嵌的后端释放出来、拉起它、开一个 WebView2 窗口。窗口连的是本地端口的服务，所以界面和浏览器里完全一样，一份代码两种跑法。
 
-单文件版是把 Python 后端用 PyInstaller 冻成 exe 再塞进 Go 程序里，启动时释放到临时目录再拉起。第一次启动会慢两三秒，之后正常。
+**第一次启动**会问要不要准备教材 PDF：可以直接从镜像下载（4 路分段，带进度和速度），也可以选本地文件导入。下载走直连、不过系统代理，断了会自己重试。之后不再问。
+
+自己打包：
+
+```
+build\build.ps1 -Arch amd64
+```
+
+CI 在 `.github/workflows/build.yml`。打 tag 出 amd64 / 386；arm64 是手动触发——GitHub 的 ARM64 runner 是预览资源，排队太久。产物是单文件 exe 加 NSIS 安装包。
+
+单文件版是把 Python 后端用 PyInstaller 冻成 exe 塞进 Go 程序，启动时释放到本地缓存再拉起。同版本第二次启动不会重复写。
+
+## 用了什么
+
+| 层 | 技术 | 代码量 | 职责 |
+|---|---|---|---|
+| 桌面壳 | Go 1.26 + Wails v3 | 200 行 | 释放后端起进程、开窗口；窗口尺寸按屏幕工作区算 |
+| 求解引擎 | Python 3.8+，纯标准库 | 5.9k 行 | 图结构工作流、13 个节点、知识库检索 |
+| 界面 | 原生 HTML/CSS/JS | 6.1k 行 | 无框架、无构建；KaTeX 与 PDF.js 用本地副本 |
+| 模型 | 任意 OpenAI 兼容接口 | — | 换个 base_url 就能用，智谱 / DeepSeek / 通义 / Kimi 都试过 |
+| 打包 | PyInstaller + NSIS + Actions | — | 单文件 exe 与安装包 |
+
+为什么不整个用 Go 写？真正花时间的是排版和数学：报告要渲染公式、画坐标图、导出 DOCX、调浏览器打印 PDF。这些在 Python 那边是现成的，换纯 Go 要重趟一遍，换来的只是省掉 15MB sidecar 的解压。所以 Go 只出现在确实需要原生能力的地方——窗口、进程、安装包。
+
+真要大改，先动的应该是 Web 服务层（路由加 JSON 接口就几百行），引擎那 13 个节点不值得重写。
 
 ## 几个说清楚的限制
 
