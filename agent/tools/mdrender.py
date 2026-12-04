@@ -1,0 +1,236 @@
+# -*- coding: utf-8 -*-
+"""极简 Markdown → HTML 渲染器（纯标准库）。
+覆盖学习报告用到的语法：标题、列表、粗体、行内代码、引用、链接、表格。"""
+import html
+import json
+import re
+
+
+# 公式规整：\frac 的 \f 本身是合法 JSON 转义，解析后值里只剩控制符+残字，
+# KaTeX 一遇控制字符整段罢工。规则表长的残体在前，防 \tan 抢了 \tanh。
+_F, _T, _N, _B = "\f", "\t", "\n", "\b"
+LATEX_ESCAPE_FIX = [
+    (_F + "rac",     "\\frac"),
+    (_T + "frac",    "\\tfrac"),
+    (_T + "riangle", "\\triangle"),
+    (_T + "imes",    "\\times"),
+    (_T + "heta",    "\\theta"),
+    (_T + "ext",     "\\text"),
+    (_T + "anh",     "\\tanh"),
+    (_T + "an",      "\\tan"),
+    (_N + "otin",    "\\notin"),
+    (_N + "abla",    "\\nabla"),
+    (_N + "eq",      "\\neq"),
+    (_B + "ecause",  "\\because"),
+    (_B + "egin",    "\\begin"),
+    (_B + "oxed",    "\\boxed"),
+    (_B + "mod",     "\\bmod"),
+    (_B + "eta",     "\\beta"),
+]
+
+# 其他不该出现的控制字符直接清掉
+_CTRL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+# 二次转义的 \\frac 折回单个 \（KaTeX 把 \\ 当换行，命令名会变裸文本）
+_BS_CMD = re.compile(r"(\\+)(?=[A-Za-z])")
+
+
+def repair_latex_controls(s: str) -> str:
+    """把『控制符+命令残体』还原成 LaTeX 命令（值层修复，JSON 解析后调用）。"""
+    if not s:
+        return s
+    for bad, good in LATEX_ESCAPE_FIX:
+        if bad in s:
+            s = s.replace(bad, good)
+    return s
+
+
+def normalize_latex(s: str) -> str:
+    """渲染前统一规整公式：控制符污染、二次转义、孤立 \\(
+    三类脏数据都在这一步兜住。"""
+    if not s:
+        return s
+    s = repair_latex_controls(s)
+    s = _BS_CMD.sub(lambda m: "\\" * ((len(m.group(1)) + 1) // 2), s)
+    s = _CTRL_CHARS.sub("", s)
+    # 行内公式按**行**配对闭合：整段配对会把 \) 补在全文末尾，
+    # 结果该行之后的所有正文都被吞进公式，KaTeX 报错，页面退化成一堆裸 TeX
+    fixed = []
+    for ln in s.split("\n"):
+        for op, cl in (("\\(", "\\)"), ("\\[", "\\]")):
+            if ln.count(op) > ln.count(cl):
+                ln += cl
+        fixed.append(ln)
+    s = "\n".join(fixed)
+    if s.count("$$") % 2:          # 块级公式落单时补收尾
+        s += "$$"
+    return s
+
+
+def _inline(s: str) -> str:
+    """行内元素：转义 → 行内代码 → 粗体 → 斜体 → 链接。"""
+    s = html.escape(s)
+    s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
+    # 单星号斜体：两侧不能紧贴字母数字/星号，避免把 2*3*4 这类乘式误判
+    s = re.sub(r"(?<![\w*])\*([^*\n]{1,160}?)\*(?![\w*])", r"<em>\1</em>", s)
+    s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2" target="_blank">\1</a>', s)
+    return s
+
+
+def _split_row(line: str) -> list:
+    """把 '| a | b | c |' 切分为 ['a', 'b', 'c']。"""
+    cells = line.strip().strip("|").split("|")
+    return [c.strip() for c in cells]
+
+
+def _is_table_sep(line: str) -> bool:
+    """判断是否为表格分隔行，如 |---|:---:| 或 | --- | --- |。"""
+    if "|" not in line or "-" not in line:
+        return False
+    cells = _split_row(line)
+    if not cells:
+        return False
+    return all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c != "")
+
+
+def _render_table(rows: list) -> str:
+    """rows: 原始表格行列表（第0行表头，第1行分隔符，其后为数据行）。"""
+    header = _split_row(rows[0])
+    out = ["<table>", "<thead>", "<tr>"]
+    out += [f"<th>{_inline(c)}</th>" for c in header]
+    out += ["</tr>", "</thead>", "<tbody>"]
+    for line in rows[2:]:
+        cells = _split_row(line)
+        # 补齐/截断到表头列数，保证表格结构合法
+        cells = (cells + [""] * len(header))[:len(header)]
+        out.append("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in cells) + "</tr>")
+    out += ["</tbody>", "</table>"]
+    return "".join(out)
+
+
+def _parse_plot_spec(text: str):
+    """解析 ```plot 围栏里的图像规格 JSON；形状不对就丢弃，不阻塞报告。"""
+    try:
+        spec = json.loads(text)
+    except Exception:
+        return None
+    if not isinstance(spec, dict):
+        return None
+    has_curve = isinstance(spec.get("curves"), list) and spec["curves"]
+    has_points = isinstance(spec.get("points"), list) and spec["points"]
+    if not (has_curve or has_points):
+        return None
+    dom = spec.get("domain")
+    if isinstance(dom, list) and len(dom) == 2:
+        try:
+            a, b = float(dom[0]), float(dom[1])
+            spec["domain"] = [a, b] if a < b else None
+        except (TypeError, ValueError):
+            spec["domain"] = None
+    else:
+        spec["domain"] = None
+    return spec
+
+
+def _plotbox_html(spec) -> str:
+    payload = json.dumps(spec, ensure_ascii=False)
+    return ('<div class="plotbox" data-plot="{}"></div>'
+            .format(html.escape(payload, quote=True)))
+
+
+def md_to_html(md: str) -> str:
+    md = normalize_latex(md or "")
+    lines = md.splitlines()
+    out, in_list, list_tag = [], False, "ul"
+    i = 0
+
+    def close_list():
+        nonlocal in_list
+        if in_list:
+            out.append(f"</{list_tag}>")
+            in_list = False
+
+    while i < len(lines):
+        line = lines[i].rstrip()
+
+        # 表格块：当前行以 | 开头，下一行是分隔行
+        if line.strip().startswith("|") and i + 1 < len(lines) \
+                and _is_table_sep(lines[i + 1]):
+            close_list()
+            block = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                block.append(lines[i])
+                i += 1
+            out.append(_render_table(block))
+            continue
+
+        if not line.strip():
+            close_list()
+            i += 1
+            continue
+
+        # ```plot 围栏 → 前端交互坐标图；普通代码围栏 → 原样展示
+        stripped = line.strip()
+        if stripped == "```plot" or (stripped.startswith("```") and stripped != "```"):
+            close_list()
+            want_plot = stripped == "```plot"
+            block = []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith("```"):
+                block.append(lines[i])
+                i += 1
+            i += 1  # 收尾围栏
+            if want_plot:
+                spec = _parse_plot_spec("\n".join(block))
+                if spec:
+                    out.append(_plotbox_html(spec))
+            else:
+                out.append("<pre><code>{}".format(html.escape("\n".join(block)))
+                           + "</code></pre>")
+            continue
+
+        m = re.match(r"^(#{1,4})\s+(.*)$", line)
+        if m:
+            close_list()
+            level = min(len(m.group(1)) + 1, 6)  # 报告标题整体降一级，页面有自己的 h1
+            out.append(f"<h{level}>{_inline(m.group(2))}</h{level}>")
+            i += 1
+            continue
+        if re.match(r"^\s*[-*]\s+", line):
+            if not in_list or list_tag != "ul":
+                close_list()
+                out.append("<ul>")
+                in_list, list_tag = True, "ul"
+            # 正则先算出来再进 f-string：3.12 之前 f-string 的表达式里不能出现反斜杠
+            ul_body = re.sub(r"^\s*[-*]\s+", "", line)
+            out.append(f"<li>{_inline(ul_body)}</li>")
+            i += 1
+            continue
+        m = re.match(r"^\s*(\d+)[.、]\s+(.*)$", line)
+        if m:
+            if not in_list or list_tag != "ol":
+                close_list()
+                out.append("<ol>")
+                in_list, list_tag = True, "ol"
+            out.append(f"<li>{_inline(m.group(2))}</li>")
+            i += 1
+            continue
+        if re.match(r"^\s*>\s?", line):
+            close_list()
+            quote_body = re.sub(r"^\s*>\s?", "", line)
+            out.append(f"<blockquote>{_inline(quote_body)}</blockquote>")
+            i += 1
+            continue
+        if re.match(r"^\s*---+\s*$", line):
+            close_list()
+            out.append("<hr/>")
+            i += 1
+            continue
+
+        close_list()
+        out.append(f"<p>{_inline(line)}</p>")
+        i += 1
+
+    close_list()
+    return "\n".join(out)
