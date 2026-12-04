@@ -28,7 +28,7 @@ Pop-Location
 
 Write-Host "==> 4/4 安装包 (NSIS)" -ForegroundColor Cyan
 if (Get-Command makensis -ErrorAction SilentlyContinue) {
-    makensis /DARCH=$Arch /DVERSION=$Version build\installer.nsi
+    makensis "/DARCH=$Arch" "/DVERSION=$Version" "/DDIST=$root\dist" "/DASSETS=$root\assets" build\installer.nsi
 } else {
     Write-Warning "没找到 makensis，跳过安装包"
 }

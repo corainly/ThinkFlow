@@ -90,7 +90,14 @@ jobs:
         if: matrix.arch != 'arm64'
         run: |
           choco install nsis -y --no-progress
-          & "C:\Program Files (x86)\NSIS\makensis.exe" /DARCH=${{ matrix.arch }} /DVERSION=$env:APP_VERSION build/installer.nsi
+          $root = (Get-Location).Path
+          $env:Path += ";C:\Program Files (x86)\NSIS"
+          makensis `
+            "/DARCH=${{ matrix.arch }}" `
+            "/DVERSION=$env:APP_VERSION" `
+            "/DDIST=$root\dist" `
+            "/DASSETS=$root\assets" `
+            build/installer.nsi
 
       - name: 检查产物
         run: Get-ChildItem dist | Format-Table Name, Length
