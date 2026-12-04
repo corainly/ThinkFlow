@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>启思 · 教材知识索引</title>
+<link rel="stylesheet" href="style.css?v=10">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4 17c3.5 0 3.5-10 7-10s3.5 10 7 10" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="18.5" cy="8.5" r="2.6" fill="var(--amber)"/>
+    </svg>
+    <b>启思</b><span>知识索引</span>
+    <span class="sep">/</span>
+    <span class="bookname" id="bookName">加载中…</span>
+  </div>
+
+  <div class="searchwrap">
+    <div class="searchbox">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/>
+      </svg>
+      <input id="q" type="text" autocomplete="off" spellcheck="false"
+             placeholder="检索知识点：名称 / 别名 / 关键词，如「加速度」「胡克定律」">
+      <kbd>Ctrl K</kbd>
+    </div>
+    <div class="results" id="results"></div>
+  </div>
+
+  <div class="hactions">
+    <span class="badge" id="statBadge">—</span>
+    <button class="iconbtn" id="themeBtn" title="切换亮/暗色">
+      <svg class="ic-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      <svg class="ic-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.5"/><line x1="12" y1="1.5" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22.5"/><line x1="3.5" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="20.5" y2="12"/><line x1="5.6" y1="5.6" x2="7.4" y2="7.4"/><line x1="16.6" y1="16.6" x2="18.4" y2="18.4"/><line x1="5.6" y1="18.4" x2="7.4" y2="16.6"/><line x1="16.6" y1="7.4" x2="18.4" y2="5.6"/></svg>
+    </button>
+  </div>
+</header>
+
+<main class="shell">
+  <aside class="side">
+    <div class="side-head">
+      <span>目录</span>
+      <button id="toggleAll">展开全部</button>
+    </div>
+    <div class="tree" id="tree"></div>
+  </aside>
+
+  <section class="stage">
+    <div class="toolbar">
+      <button class="tbtn" id="toggleSide" title="显示/隐藏目录">目录</button>
+      <button class="tbtn" id="prevPage" title="上一页（←）">‹</button>
+      <input class="pgin" id="pageInput" value="1" inputmode="numeric">
+      <span class="pgtot">/ <span id="pageTotal">—</span></span>
+      <span class="pgbook" id="bookPageBadge">课本 —</span>
+      <button class="tbtn" id="nextPage" title="下一页（→）">›</button>
+      <span class="spacer"></span>
+      <span class="hintbar">滚轮缩放 · 拖拽平移</span>
+      <button class="tbtn" id="zoomOut" title="缩小（-）">−</button>
+      <span class="zl" id="zoomLabel">100%</span>
+      <button class="tbtn" id="zoomIn" title="放大（+）">+</button>
+      <button class="tbtn" id="fitPage" title="整页适应（双击切换）">适页</button>
+      <button class="tbtn" id="fitWidth" title="适应宽度">适宽</button>
+      <button class="tbtn" id="togglePanel" title="显示/隐藏解析">解析</button>
+    </div>
+    <div class="canvaswrap" id="canvaswrap">
+      <div class="pagebox" id="pagebox">
+        <canvas id="cv"></canvas>
+        <div class="hlclip"><div class="hllayer" id="hlLayer"></div></div>
+        <div class="pgmark" id="pgmark">P.1</div>
+      </div>
+      <div class="hint" id="hint">
+        <div>
+          正在加载电子课本…
+          <div style="margin-top:10px;font-size:12px;color:var(--ink3)">
+            若长时间无响应，请用 <code>启动知识索引.bat</code> 启动本地服务后访问。
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="panel" id="panel">
+    <div class="empty">
+      <b>选一个知识点开始</b>
+      左侧目录按「章 → 节 → 知识点」组织；<br>
+      顶部检索支持别名与关键词，回车直达对应页面；<br>
+      跳转后课本会自动高亮该知识点所在段落。
+    </div>
+  </aside>
+</main>
+
+<script src="vendor/pdfjs/pdf.min.js"></script>
+<script src="app.js?v=10"></script>
+</body>
+</html>

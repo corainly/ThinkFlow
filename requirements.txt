@@ -1,0 +1,21 @@
+# 「启思 ThinkFlow」可选依赖清单
+# 目标运行环境：Python 3.8 ~ 3.14（向下兼容到 3.8）
+#
+# 核心功能（webapp.py + agent/）**只用标准库**，不装任何第三方包也能完整跑通离线演示。
+# 下面这些是可选项，需要时再装：
+#     python -m pip install -r requirements.txt
+#
+# 为什么写上界：这些库的新版本已经放弃 3.8——
+#   python-docx 1.2.0 要求 >=3.9，sympy 1.14 要求 >=3.9，python-pptx 1.1 起可能跟进。
+# 写上界可保证在 3.8 上稳定解析到可用版本；在 3.9+ 上同样适用。
+
+# 可选：符号验算增强（agent/tools/math_verify.py 里按需 import sympy）
+sympy>=1.10,<1.14
+
+# 可选：docs/ 下的文档生成脚本（build_fansi.py / build_info_form.py / build_ppt.py）
+python-docx>=1.1.0,<1.2
+python-pptx>=1.0.0,<1.1
+lxml>=4.9
+
+# 可选：docs/render_com.py 通过 Word COM 导出（仅 Windows）
+pywin32>=306; sys_platform == "win32"
