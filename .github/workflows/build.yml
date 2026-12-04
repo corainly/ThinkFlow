@@ -18,6 +18,10 @@ jobs:
   windows:
     name: windows-${{ matrix.arch }}
     runs-on: ${{ matrix.runs-on }}
+    # windows-11-arm64 是预览 runner，排队动辄半小时以上；
+    # 打 tag 时先只出 x64/x86，需要 arm64 就在 Actions 页面手动 Run workflow
+    if: github.event_name == 'workflow_dispatch' || matrix.arch != 'arm64'
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
