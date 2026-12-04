@@ -25,7 +25,7 @@ import sys
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from agent import mistakes  
+from agent import bookshelf, mistakes  
 from agent.app import APP_NAME, run_agent, render_graph_svg  
 from agent.config import load_config, save_config, PROJECT_ROOT  
 from agent.llm.client import OpenAICompatClient  
@@ -37,7 +37,7 @@ PORT = int(os.environ.get("THINKFLOW_PORT") or 8765)
 # 电子课本 PDF 放在 textbooks/ 根下。这里只读取，不在运行时写任何文件。
 KB_DIR = PROJECT_ROOT / "textbooks" / "知识索引"
 KB_JSON = KB_DIR / "knowledge.json"
-KB_BOOK_DIR = PROJECT_ROOT / "textbooks"
+KB_BOOK_DIR = bookshelf.book_dir()
 
 # PDF 导出：无头浏览器渲染独立报告页后打印为 PDF
 PRINT_TEMPLATE = """<!DOCTYPE html>
@@ -197,7 +197,7 @@ def _kb_pdf_path():
     meta = _kb_meta()
     rel = ((meta.get("book") or {}).get("pdfRelative") or "").strip()
     name = os.path.basename(rel.replace("\\", "/")) if rel else ""
-    cands = []
+    cands = [bookshelf.pdf_path()]
     if name:
         cands.append(KB_BOOK_DIR / name)
     try:
@@ -338,8 +338,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file(WEB_DIR / "app.js")
         elif path == "/plot.js":
             self._send_file(WEB_DIR / "plot.js")
-        elif path in ("/kb.js", "/kb.css", "/kp.js"):
+        elif path in ("/kb.js", "/kb.css", "/kp.js", "/setup.js", "/setup.css"):
             self._send_file(WEB_DIR / path.lstrip("/"))
+        elif path in ("/api/setup/status", "/api/setup/progress"):
+            self._send_json(bookshelf.status())
         elif path == "/api/kb":
             # 知识点索引：整本教材的结构 + 知识点，前端一次读入
             try:
@@ -507,6 +509,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
+        if self.path == "/api/setup/download":
+            self._send_json(bookshelf.start_download())
+            return
+        if self.path == "/api/setup/cancel":
+            self._send_json(bookshelf.cancel_download())
+            return
+        if self.path == "/api/setup/upload":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length <= 0:
+                    raise RuntimeError("没收到文件内容")
+                self._send_json(bookshelf.save_upload(self.rfile, length))
+            except Exception as e:                    # noqa: BLE001
+                self._send_json({"error": str(e)}, code=400)
+            return
         if self.path == "/api/mistakes/add":
             body = self._body()
             item_id = mistakes.add_item(

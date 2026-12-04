@@ -59,7 +59,7 @@ jobs:
       - name: 准备 Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version: "stable"
           cache: false
 
       - name: 生成图标与版本资源
