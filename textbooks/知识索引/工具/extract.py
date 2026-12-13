@@ -138,6 +138,20 @@ def detect_structure(pages):
                 chapters.append(cur_ch)
                 continue
             # 节标题：1 质点 参考系 / 3 位置变化快慢的描述——速度
+            # 也支持数学教材的「N.M 标题」（1.1 集合的概念）：
+            # 取小数点后那一位做节号，id 仍是 chN-sM，与单数字教材一致。
+            mm = re.match(r'^(\d{1,2})\s*[.．]\s*(\d{1,2})\s+(.{2,40})$', text)
+            if mm and cur_ch:
+                title = mm.group(3).strip()
+                if not (title.endswith('。') or len(title) < 2):
+                    sections.append({
+                        'id': '%s-s%s' % (cur_ch['id'], mm.group(2)),
+                        'chapterId': cur_ch['id'],
+                        'num': int(mm.group(2)),
+                        'title': '%s.%s %s' % (mm.group(1), mm.group(2), title),
+                        'pdfPage': p,
+                    })
+                continue
             ms = re.match(r'^(\d{1,2})[\s.、]+(\S.{1,40})$', text)
             if ms and not re.match(r'^\d+\.\s', text) and '（' not in text[:4]:
                 num, title = ms.group(1), ms.group(2).strip()
@@ -154,9 +168,13 @@ def detect_structure(pages):
     return chapters, sections
 
 
-def build(md, meta):
+def build(md, meta, offset_override=None):
     pages = split_pages(md)
     offset, conf = solve_offset(pages)
+    # 有些教材的页脚是图形化数字（文本层里是乱码），投票投不出偏移；
+    # 这时用 --offset 显式指定，置信度按 1.0 记。
+    if offset_override is not None:
+        offset, conf = offset_override, 1.0
     chapters, sections = detect_structure(pages)
 
     # 正文起始页：第一章开篇页；其之前的封面/目录/序言往往另用页码体系，
@@ -208,6 +226,8 @@ def main():
     ap.add_argument('--title', default='')
     ap.add_argument('--subject', default='')
     ap.add_argument('--publisher', default='')
+    ap.add_argument('--offset', type=int, default=None,
+                    help='页脚页码无法识别时，直接用这个偏移（课本页 = PDF 页 + offset）')
     args = ap.parse_args()
 
     with open(args.md, encoding='utf-8') as f:
@@ -217,7 +237,7 @@ def main():
         'subject': args.subject,
         'publisher': args.publisher,
     }
-    data = build(md, meta)
+    data = build(md, meta, offset_override=args.offset)
     with open(args.out, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
 

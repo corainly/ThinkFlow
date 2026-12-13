@@ -6,30 +6,32 @@ import os
 import sys
 from pathlib import Path
 
-# 项目根目录：agent/config.py 的上一级
+# 项目根目录：源码运行是 agent/config.py 的上一级；PyInstaller 打包后资源
+# 解在 sys._MEIPASS，必须从那里读。config.json / runs / 错题本这类要写的
+# 数据不能放解包目录（只读、退出即删），统一放用户数据目录。
 _PROJECT = Path(__file__).resolve().parent.parent
-
-# PyInstaller 打包后，脚本被解到临时目录（sys._MEIPASS），资源要从那里读；
-# config.json / runs/ 这类要写的东西不能放在解包目录（只读、退出即删），改放用户目录。
 PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", str(_PROJECT)))
 if getattr(sys, "frozen", False):
     DATA_ROOT = Path(os.environ.get("APPDATA") or Path.home()) / "ThinkFlow"
 else:
     DATA_ROOT = _PROJECT
 DATA_ROOT.mkdir(parents=True, exist_ok=True)
-
 CONFIG_PATH = DATA_ROOT / "config.json"
 RUNS_DIR = DATA_ROOT / "runs"
-RUNS_DIR.mkdir(parents=True, exist_ok=True)   # 首次运行 / 打包后都要有落点
+RUNS_DIR.mkdir(parents=True, exist_ok=True)
 
 # 默认配置：不填 key 也能完整跑通（离线演示）
+# max_tokens 给足：思考型模型（deepseek-flash 等）的思维链也计入这个预算，
+# 2000 容易被思考吃光、正文为空。stream 默认开：绕开中转网关对长输出的超时。
 DEFAULTS = {
     "base_url": "",
     "api_key": "",
     "model": "",
     "temperature": 0.3,   # 常规节点温度
-    "timeout": 60,        # 单次大模型调用超时（秒）
-    "max_tokens": 2000,
+    "timeout": 90,        # 单次大模型调用超时（秒）
+    "total_timeout": 150,  # 含重试的总时长上限（秒）
+    "max_tokens": 4096,
+    "stream": True,       # 流式请求；中转不支持时客户端自动退回非流式
     "max_repairs": 2,     # 审查-修复循环上限
 }
 

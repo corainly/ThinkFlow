@@ -45,24 +45,65 @@ def repair_latex_controls(s: str) -> str:
     return s
 
 
+# 裸上下标：题目常从课本/PDF 复制而来，写的是 _{91}^{233}Pa 这种没有
+# \(...\) 定界符的 TeX 片段。KaTeX 不认，Word 导出也只会印出源码。
+_BARE_MATH = re.compile(r"(?:[_^](?:\{[^{}]{1,12}\}|[0-9A-Za-z+\-])){1,2}[A-Za-z]{0,3}")
+_BARE_HEAD = re.compile(r"((?:[_^](?:\{[^{}]{1,12}\}|[0-9A-Za-z+\-])){1,2})")
+_MATH_SPAN = re.compile(r"(\\\(.*?\\\)|\\\[.*?\\\])", re.S)
+
+
+def _wrap_one_bare(m):
+    text = m.group(0)
+    if not re.search(r"\d", text):       # 没数字的多半是算式里的小下标，放过
+        return text
+    head = _BARE_HEAD.match(text).group(1)
+    tail = text[len(head):]
+    # {}_{91}^{233}\mathrm{Pa}：空基座让 KaTeX 按前置上下标排版
+    return "\\(" + "{}" + head + ("\\mathrm{" + tail + "}" if tail else "") + "\\)"
+
+
+def wrap_bare_math(text: str) -> str:
+    r"""给裸上下标补 \(...\) 定界符；已有公式段的原样保留，不套娃。"""
+    s = str(text or "")
+    if "_" not in s and "^" not in s:
+        return s
+    parts = _MATH_SPAN.split(s)
+    for i in range(0, len(parts), 2):     # 奇数位是已经定界的公式段
+        parts[i] = _BARE_MATH.sub(_wrap_one_bare, parts[i])
+    return "".join(parts)
+
+
 def normalize_latex(s: str) -> str:
-    """渲染前统一规整公式：控制符污染、二次转义、孤立 \\(
-    三类脏数据都在这一步兜住。"""
+    r"""渲染前统一规整公式：控制符污染、二次转义、孤立 \(
+    三类脏数据都在这一步兜住。
+
+    代码/图像围栏（```…```）里的内容必须原样保留：那里是 JSON 或代码，
+    把 \\( 压成 \( 会让 ```plot 的规格变成非法 JSON，整张图就没了。"""
     if not s:
         return s
-    s = repair_latex_controls(s)
-    s = _BS_CMD.sub(lambda m: "\\" * ((len(m.group(1)) + 1) // 2), s)
-    s = _CTRL_CHARS.sub("", s)
-    # 行内公式按**行**配对闭合：整段配对会把 \) 补在全文末尾，
-    # 结果该行之后的所有正文都被吞进公式，KaTeX 报错，页面退化成一堆裸 TeX
-    fixed = []
+    out = []
+    in_fence = False
+    dollars = 0
     for ln in s.split("\n"):
+        if ln.lstrip().startswith("```"):        # 围栏行本身不动
+            in_fence = not in_fence
+            out.append(ln)
+            continue
+        if in_fence:                             # 围栏内：JSON/代码，一个字符都别改
+            out.append(ln)
+            continue
+        ln = repair_latex_controls(ln)
+        ln = _BS_CMD.sub(lambda m: "\\" * ((len(m.group(1)) + 1) // 2), ln)
+        ln = _CTRL_CHARS.sub("", ln)
+        # 行内公式按**行**配对闭合：整段配对会把 \) 补在全文末尾，
+        # 结果该行之后的所有正文都被吞进公式，KaTeX 报错，页面退化成一堆裸 TeX
         for op, cl in (("\\(", "\\)"), ("\\[", "\\]")):
             if ln.count(op) > ln.count(cl):
                 ln += cl
-        fixed.append(ln)
-    s = "\n".join(fixed)
-    if s.count("$$") % 2:          # 块级公式落单时补收尾
+        dollars += ln.count("$$")
+        out.append(ln)
+    s = "\n".join(out)
+    if dollars % 2 and not in_fence:    # 块级公式落单时补收尾（别补进未闭合的围栏里）
         s += "$$"
     return s
 

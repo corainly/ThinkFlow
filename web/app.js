@@ -400,6 +400,9 @@ async function init() {
     const g = await (await fetch("/api/graph")).json();
     const gbox = $("#graph");
     gbox.innerHTML = g.svg;
+    fetch("/api/health").then((r) => r.json()).then((h) => {
+      if (!h.ok) toast(h.warning || "离线渲染资源缺失，公式/课本可能显示异常");
+    }).catch(() => {});
     // 顺序下标，首次入场时依次浮现
     document.querySelectorAll(".wf-node").forEach((n, i) => n.style.setProperty("--i", Math.min(i, 24)));
     document.querySelectorAll(".wf-edge").forEach((p, i) => p.style.setProperty("--ei", Math.min(i, 20)));
@@ -797,6 +800,8 @@ function renderMath(el) {
           { left: "\\(", right: "\\)", display: false },
           { left: "$", right: "$", display: false },
         ],
+        // 知识点胶囊里只有纯文本/上下标：整块 KaTeX DOM 会把胶囊撑变形
+        ignoredClasses: ["kp-name", "kp-tip", "kp-tip-def", "katex"],
         throwOnError: false,
       });
     } catch (err) { /* 公式渲染失败不阻断 */ }
@@ -1680,11 +1685,49 @@ function revealReportSection(nodeId) {
   sec.classList.add("flash-sec");
 }
 
+// 从课本/PDF 里复制来的题目常是裸上下标（_{91}^{233}Pa），没有 \(...\) 定界符，
+// KaTeX 不会认，屏幕上就露出生 TeX。这里给这些片段补上定界符与空基座
+// （{}_{91}^{233}\mathrm{Pa}），按核素符号正常排版。
+const BARE_MATH = /(?:[_^](?:\{[^{}]{1,12}\}|[0-9A-Za-z+\-])){1,2}[A-Za-z]{0,3}/g;
+
+function fixBareMath(text) {
+  const s = String(text == null ? "" : text);
+  if (s.indexOf("_") < 0 && s.indexOf("^") < 0) return s;
+  // 已经有公式段的位置原样留着，只处理公式段以外的裸 TeX；否则会套娃
+  return s.split(/(\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])/).map((part, i) => {
+    if (i % 2) return part;
+    return part.replace(BARE_MATH, (m) => {
+      if (!/[0-9]/.test(m)) return m;          // 没有数字的多半不是核素/上下标
+      const head = m.match(/^((?:[_^](?:\{[^{}]{1,12}\}|[0-9A-Za-z+\-])){1,2})/)[1];
+      const tail = m.slice(head.length);
+      return "\\(" + "{}" + head + (tail ? "\\mathrm{" + tail + "}" : "") + "\\)";
+    });
+  }).join("");
+}
+
+// 正文是服务端渲染的 HTML，题目原文常带裸上下标；KaTeX 只认 \(...\) 定界符，
+// 所以在渲染公式前扫一遍文本节点，给裸 TeX 补上定界符（不碰已渲染的公式/胶囊）。
+function wrapBareMathNodes(root) {
+  if (!root || !document.createTreeWalker) return;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+  const jobs = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const text = node.nodeValue;
+    if (!text || (text.indexOf("_") < 0 && text.indexOf("^") < 0)) continue;
+    const host = node.parentElement;
+    if (host && host.closest && host.closest(".katex, .kp-name, .kp-tip, code, pre")) continue;
+    const fixed = fixBareMath(text);
+    if (fixed !== text) jobs.push([node, fixed]);
+  }
+  jobs.forEach(([node, text]) => { node.nodeValue = text; });
+}
+
 // 要点卡：把题目/答案/讲解/知识点拎出来
 function buildHero(r) {
-  const q = (r.question || "").trim();
-  const a = (r.answer || "").trim();
-  const steps = (r.steps || []).filter(Boolean);
+  const q = fixBareMath((r.question || "").trim());
+  const a = fixBareMath((r.answer || "").trim());
+  const steps = (r.steps || []).filter(Boolean).map(fixBareMath);
   const points = (r.key_points || []).filter(Boolean);
   if (!q && !a && !steps.length && !points.length) return null;
 
@@ -1714,7 +1757,7 @@ function buildHero(r) {
     if (r.approach) {
       const p = document.createElement("p");
       p.className = "hero-approach";
-      p.textContent = r.approach;
+      p.textContent = fixBareMath(r.approach);
       box.appendChild(p);
     }
     if (steps.length) {
@@ -1734,7 +1777,9 @@ function buildHero(r) {
     box.className = "hero-chips";
     points.forEach((p) => {
       const s = document.createElement("span");
-      s.textContent = p;
+      // 胶囊里用纯文本 + 上下标排版（fmtName），不塞 KaTeX DOM，免得撑破胶囊
+      s.innerHTML = (window.ThinkFlowKP && ThinkFlowKP.fmtName)
+        ? ThinkFlowKP.fmtName(p) : esc(p);
       if (window.ThinkFlowKP) {
         s.className = "kp-name";
         ThinkFlowKP.mark(s, p);
@@ -1884,6 +1929,7 @@ function showResult(r) {
   body.innerHTML = r.report_html || "";
   groupSections(body);
   decorateSections(body, {});     // 收尾用默认折叠：讲解/答案展开，变式收起
+  wrapBareMathNodes(body);        // 题目原文里的裸上下标 → 补定界符
   renderMath(body);
   report.appendChild(body);
 

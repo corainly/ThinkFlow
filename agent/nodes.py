@@ -9,6 +9,7 @@ from datetime import datetime
 from .workflow.engine import BaseNode, NodeError
 from . import prompts
 from .tools.math_verify import verify_expressions, try_solve_equation
+from .tools.audit import audit_solution
 from .tools.knowledge_base import search as kb_search
 from .tools.mdrender import md_to_html
 
@@ -55,6 +56,24 @@ def _not_a_question(text: str):
 
 def _pick(value, allowed, default):
     return value if value in allowed else default
+
+
+def _ok_flag(value):
+    """模型可能把布尔写成字符串；"false"/"否" 必须判成不通过。"""
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("true", "1", "yes", "ok", "是", "通过")
+
+
+def _norm_checks(raw):
+    """自检清单归一化：[{item, ok, note}]；没有就返回空列表。"""
+    out = []
+    for c in (raw or [])[:8]:
+        if isinstance(c, dict) and str(c.get("item", "")).strip():
+            out.append({"item": str(c["item"])[:30],
+                        "ok": _ok_flag(c.get("ok", True)),
+                        "note": str(c.get("note", ""))[:120]})
+    return out
 
 
 def _clip(text, n=60):
@@ -130,7 +149,10 @@ def _norm_visual(raw):
                 except (TypeError, ValueError, IndexError):
                     pass
             if len(clean) >= 2:
-                curves.append({"points": clean, "label": str(c.get("label", ""))[:40]})
+                item = {"points": clean, "label": str(c.get("label", ""))[:40]}
+                if c.get("dashed") in (True, "true"):
+                    item["dashed"] = True
+                curves.append(item)
     if curves:
         out["curves"] = curves
     kps = []
@@ -149,6 +171,8 @@ def _norm_visual(raw):
     for k, n in (("xLabel", 12), ("yLabel", 12), ("caption", 80)):
         if raw.get(k):
             out[k] = str(raw[k])[:n]
+    if raw.get("anim") in (True, "true", 1, "1"):
+        out["anim"] = True          # 网页版沿第一条曲线播放动点
     return out
 
 
@@ -264,7 +288,10 @@ class KnowledgeNode(BaseNode):
                                  temperature=0.3)
         _require(data, ["points", "cards"], "知识分析节点")
         k = {
-            "points": [str(x)[:30] for x in (data.get("points") or [])][:6] or ["综合考点"],
+            # 知识点名字要放全：模型常写成「核素符号 \(_{Z}^{A}\mathrm{X}\) 的含义」
+            # 这种带公式的名字，按 30 字硬截会把公式和词尾一起砍掉（只剩…的含）。
+            "points": [_clip_formula(x, 48) for x in (data.get("points") or [])
+                       if str(x).strip()][:6] or ["综合考点"],
             "cards": [{
                 "title": str(c.get("title", ""))[:40] or "知识卡片",
                 "summary": _clip_formula(c.get("summary", ""), 300),
@@ -398,13 +425,16 @@ class SolveNode(BaseNode):
             "expressions": self._norm_exprs(data.get("expressions")),
             "equation": str(data.get("equation", "") or "")[:120],
             "confidence": _pick(data.get("confidence"), {"高", "中", "低"}, "中"),
+            "self_check": _norm_checks(data.get("self_check")),
         }
         if not solution["steps"]:
             raise NodeError(f"{self.name}节点：模型未给出解题步骤")
         updates = {"solution": solution}
         visual = _norm_visual(data.get("visual"))   # 智能配图：模型认为有帮助才输出
         if visual:
-            updates["visuals"] = [visual]
+            visuals = list(ctx.state.get("visuals") or [])
+            visuals.append(visual)
+            updates["visuals"] = visuals
         return updates
 
     @staticmethod
@@ -428,7 +458,7 @@ class SolveNode(BaseNode):
                 f"｜可验算表达式×{len(s['expressions'])}")
 
 
-# ⑥ 自动验算（白名单求值器，模型输出不会被执行）
+# ⑦ 自动验算（白名单求值器，模型输出不会被执行）
 class VerifyNode(BaseNode):
     def __init__(self):
         super().__init__("verify", "自动验算", "tool",
@@ -462,19 +492,39 @@ class ReviewNode(BaseNode):
         q = ctx.state.get("question_clean", "")
         round_idx = int(ctx.state.get("repair_count", 0))
         cfg = ctx.cfg
+        solution = ctx.state.get("solution") or {}
+        verification = ctx.state.get("verification") or {}
+        # 正常路径：先跑确定性质检，把机器发现的问题直接摆进审查提示词
+        audit = audit_solution(q, solution, verification)
         system, user = prompts.review_prompt(
-            q, ctx.state.get("strategy"), ctx.state.get("solution"),
-            ctx.state.get("verification"), round_idx,
-            ctx.state.get("simulate_review_fail", False))
+            q, ctx.state.get("strategy"), solution,
+            verification, round_idx,
+            ctx.state.get("simulate_review_fail", False), audit)
         data = ctx.llm.chat_json(system, user, node_id="review", temperature=0.2)
         _require(data, ["verdict"], "解答审查节点")
         verdict = data.get("verdict")
         if verdict not in ("pass", "fix", "fail"):
             verdict = "fix"
 
+        # 模型说 pass 不算数：机器硬问题或模型自检失败都必须打回
+        checks = [c for c in (data.get("checks") or []) if isinstance(c, dict)]
+        failed_checks = [str(c.get("item") or "检查项")
+                         for c in checks if c.get("ok") is False]
+        if verdict == "pass" and (audit["hard"] or failed_checks):
+            verdict = "fix"
+            if audit["hard"]:
+                data["fix_instructions"] = (
+                    str(data.get("fix_instructions") or "") + " " +
+                    "；".join(i["msg"] for i in audit["issues"]
+                             if i["level"] == "hard")).strip()
+            elif failed_checks:
+                data["fix_instructions"] = (
+                    str(data.get("fix_instructions") or "") + " " +
+                    "自检未通过：" + "、".join(failed_checks)).strip()
+
         forced = False
         if verdict != "pass" and round_idx >= int(cfg.get("max_repairs", 2)):
-            # 修到上限还没过：放行，但报告里标注需要人工复核
+            # 修到上限还没过：放行，但报告里显著标注需要人工复核
             verdict = "pass"
             forced = True
 
@@ -485,15 +535,20 @@ class ReviewNode(BaseNode):
             "fix_instructions": str(data.get("fix_instructions", ""))[:300],
             "round": round_idx,
             "forced_pass": forced,
+            "audit": audit,
+            "checks": checks,
         }
         return {"review": review}
 
     def summarize(self, state, updates):
         r = updates["review"]
         note = f"结论={r['verdict']}（{r['score']}/10）"
+        audit = r.get("audit") or {}
+        if audit.get("issues"):
+            note += f"｜质检：{audit.get('summary', '')}"
         if r.get("forced_pass"):
             note += "｜已达修复上限，强制放行并标注复核提示"
-        return note
+        return _clip(note, 90)
 
 
 # ⑧ 解答修复（修完再送审，形成循环）
@@ -525,6 +580,7 @@ class RepairNode(BaseNode):
             "expressions": SolveNode._norm_exprs(data.get("expressions")),
             "equation": str(data.get("equation", "") or "")[:120],
             "confidence": _pick(data.get("confidence"), {"高", "中", "低"}, "中"),
+            "self_check": _norm_checks(data.get("self_check")),
             "repair_note": str(data.get("repair_note", ""))[:200],
         }
         history = list(ctx.state.get("repair_history") or [])
@@ -535,7 +591,9 @@ class RepairNode(BaseNode):
                    "repair_history": history}
         visual = _norm_visual(data.get("visual"))
         if visual:
-            updates["visuals"] = [visual]
+            visuals = list(ctx.state.get("visuals") or [])
+            visuals.append(visual)
+            updates["visuals"] = visuals
         return updates
 
     def summarize(self, state, updates):

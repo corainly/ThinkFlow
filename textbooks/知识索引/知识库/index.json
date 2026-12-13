@@ -1,0 +1,30 @@
+{
+ "version": 1,
+ "default": "physics-1",
+ "books": [
+  {
+   "id": "physics-1",
+   "title": "普通高中教科书·物理 必修 第一册",
+   "subject": "物理",
+   "publisher": "人民教育出版社",
+   "file": "physics-1.json",
+   "chapters": 4,
+   "sections": 19,
+   "points": 107,
+   "pages": 134,
+   "label": "物理 · 必修 第一册"
+  },
+  {
+   "id": "math-1",
+   "title": "普通高中教科书·数学（A版）必修 第一册",
+   "subject": "数学",
+   "publisher": "人民教育出版社",
+   "file": "math-1.json",
+   "chapters": 5,
+   "sections": 24,
+   "points": 130,
+   "pages": 270,
+   "label": "数学 · 必修 第一册（A版）"
+  }
+ ]
+}

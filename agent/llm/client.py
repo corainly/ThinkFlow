@@ -3,6 +3,7 @@
 通义 / Kimi 都能用），只用标准库 urllib；MockClient 在没配 key 或没网时
 生成演示数据，整条工作流照常跑通。"""
 import json
+import random
 import re
 import time
 import urllib.request
@@ -15,6 +16,42 @@ from ..tools.mdrender import repair_latex_controls
 
 class LLMError(Exception):
     """大模型调用或输出解析失败。"""
+
+
+class LLMEmptyOutput(LLMError):
+    """正文为空而调用本身「成功」：思考型模型把预算全用在思维链上，
+    或者中转通道吐了个空包。带上现场信息，重试时才知道该不该加预算。"""
+
+    def __init__(self, finish_reason="", reasoning_len=0, max_tokens=0):
+        if reasoning_len:
+            why = (f"思考内容有 {reasoning_len} 字，正文为空——"
+                   f"max_tokens={max_tokens} 的预算被思维链吃光了")
+        else:
+            why = "中转返回了空正文与空思考内容（通道异常）"
+        super().__init__(f"模型输出为空：{why}"
+                         f"（finish_reason={finish_reason or '未返回'}）")
+        self.finish_reason = finish_reason
+        self.reasoning_len = reasoning_len
+        self.max_tokens = max_tokens
+
+
+# 中转网关掐断长连接（Cloudflare 524）、上游 5xx、限流：这些都值得退避重试
+_RETRY_CODES = {408, 425, 429, 500, 502, 503, 504, 524, 529}
+# 参数/认证/地址一类错误，换几次都还是错
+_FAST_FAIL_CODES = {400, 401, 403, 404, 422}
+
+# 思考模型会把 reasoning 也计入 max_tokens；8192 仍可能只得到长思考、没有正文。
+# 给一次更高预算的最终重试，避免直接把这种可恢复的截断报成空输出。
+_MAX_TOKENS_CAP = 16384
+
+
+def _as_bool(value, default=None):
+    """配置文件里可能写 "false"/"0" 这类字符串，直接 bool() 会判成 True。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 # 模型在 JSON 字符串里写 LaTeX 的 \( 会弄坏解析，得补成 \\。
@@ -218,21 +255,35 @@ def extract_json(text: str) -> dict:
 
 
 class OpenAICompatClient:
-    """OpenAI 兼容协议客户端（标准库实现）。"""
+    """OpenAI 兼容协议客户端（标准库实现）。
+
+    默认走流式：非流式请求要一直占着连接等全文生成完，中转前置的网关
+    （Cloudflare 524）常在十五二十秒就把长输出判死；流式边收边拼既拿得
+    到完整长输出，首块延迟也小。中转不支持流式时自动退回非流式。
+    """
 
     def __init__(self, cfg: dict):
         self.base_url = str(cfg["base_url"]).rstrip("/")
         self.api_key = cfg["api_key"]
         self.model = cfg["model"]
         self.temperature = float(cfg.get("temperature", 0.3))
-        self.timeout = int(cfg.get("timeout", 60))
-        self.max_tokens = int(cfg.get("max_tokens", 2000))
+        self.timeout = int(cfg.get("timeout", 90))       # 单次请求的读超时
+        self.total_timeout = int(cfg.get("total_timeout", 150))  # 含重试的总时长帽
+        self.max_tokens = int(cfg.get("max_tokens", 4096))
+        self.retries = max(1, int(cfg.get("retries", 3)))
+        self.stream = _as_bool(cfg.get("stream"), True)
+        self.reasoning_effort = str(cfg.get("reasoning_effort", "low")).strip().lower()
+        self.last_usage = {}   # 最近一次调用的 usage，便于上层展示 token 消耗
 
-    def chat(self, system: str, user: str, images=None, temperature=None,
-             max_tokens=None) -> str:
-        """单轮对话，失败退避重试。images 为 [{"mime","b64"}] 时按
-        多模态 image_url 格式发送（GLM-4V / Qwen-VL 都认）。"""
-        url = self.base_url + "/chat/completions"
+    # ---------- 请求构造 ----------
+    def _headers(self) -> dict:
+        return {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.api_key}",
+            "Accept": "text/event-stream",
+        }
+
+    def _payload(self, system, user, images, temperature, max_tokens, stream):
         if images:
             content = [{"type": "text", "text": user}]
             for img in images:
@@ -249,54 +300,211 @@ class OpenAICompatClient:
             ],
             "temperature": self.temperature if temperature is None else temperature,
             "max_tokens": max_tokens or self.max_tokens,
+            "stream": bool(stream),
         }
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.api_key}",
-        }
-        last_err = None
-        for attempt in range(3):  # 中转站可能不稳：连接重置/超时都重试
+        if stream:
+            # 让最后一帧带上 usage；不支持该参数的中转会在 _chat_once 里退回非流式
+            payload["stream_options"] = {"include_usage": True}
+        return payload
+
+    # ---------- 响应解析 ----------
+    @staticmethod
+    def _parse_completion(data: dict):
+        """整包 JSON（非流式，或中转无视 stream 参数）→ (message, finish, usage)。"""
+        if data.get("error"):
+            raise LLMError(f"中转返回错误：{str(data['error'])[:200]}")
+        choices = data.get("choices") or []
+        if not choices:
+            raise LLMError("返回里没有 choices："
+                           + json.dumps(data, ensure_ascii=False)[:200])
+        cho = choices[0]
+        return (cho.get("message") or {}, cho.get("finish_reason") or "",
+                data.get("usage") or {})
+
+    def _read_sse(self, resp):
+        """读 SSE 流，拼出正文/思考内容/finish_reason/usage。"""
+        content, reasoning, plain = [], [], []
+        finish, usage = None, {}
+        for raw in resp:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line or line.startswith(":"):     # 空行 / 心跳注释
+                continue
+            if line.startswith(("event:", "id:", "retry:")):   # 其他 SSE 字段
+                continue
+            if not line.startswith("data:"):
+                plain.append(line)                   # 非 SSE 正文，稍后整包解析
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                break
             try:
-                req = urllib.request.Request(
-                    url, data=json.dumps(payload).encode("utf-8"), headers=headers,
-                    method="POST")
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                return data["choices"][0]["message"]["content"]
-            except urllib.error.HTTPError as e:
-                body = ""
+                chunk = json.loads(payload)
+            except ValueError:
+                continue
+            if chunk.get("error"):
+                raise LLMError(f"流式返回错误：{str(chunk['error'])[:200]}")
+            if chunk.get("usage"):
+                usage = chunk["usage"]
+            for cho in chunk.get("choices") or []:
+                delta = cho.get("delta") or {}
+                if delta.get("content"):
+                    content.append(delta["content"])
+                if delta.get("reasoning_content"):
+                    reasoning.append(delta["reasoning_content"])
+                if cho.get("finish_reason"):
+                    finish = cho["finish_reason"]
+        if not content and plain:
+            # 有些中转忽略 stream=true，直接回整包 JSON
+            joined = "".join(plain)
+            try:
+                return self._parse_completion(json.loads(joined))
+            except ValueError:
+                raise LLMError(f"流式响应无法解析：{joined[:200]}")
+        message = {"role": "assistant",
+                   "content": "".join(content),
+                   "reasoning_content": "".join(reasoning)}
+        return message, finish or ("stop" if content else "length"), usage
+
+    # ---------- 一次 HTTP 往返 ----------
+    def _post(self, payload: dict):
+        req = urllib.request.Request(
+            self.base_url + "/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=self._headers(), method="POST")
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            if payload.get("stream"):
+                return self._read_sse(resp)
+            raw = resp.read().decode("utf-8", errors="replace")
+        return self._parse_completion(json.loads(raw))
+
+    def _chat_once(self, system, user, images, temperature, max_tokens) -> dict:
+        """发一次请求（含流式→非流式的降级），返回正文与现场信息。"""
+        payload = self._payload(system, user, images, temperature,
+                                max_tokens, self.stream)
+        try:
+            message, finish, usage = self._post(payload)
+        except urllib.error.HTTPError as e:
+            body = ""
+            try:
+                body = e.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                pass
+            finally:
+                e.close()          # 不关会漏连接（urllib 的 HTTPError 也是响应对象）
+            # 中转/厂商不认 stream 或 stream_options：记住并退回非流式，不算失败。
+            # 400 也一并试一次非流式——很多中转对未知参数只回笼统的 400；
+            # 若真是参数错，退回后仍然 400，会在下面按不可重试处理。
+            if self.stream and e.code in (400, 404, 422, 501):
+                self.stream = False
+                payload["stream"] = False
+                payload.pop("stream_options", None)
                 try:
-                    body = e.read().decode("utf-8", errors="replace")[:200]
-                except Exception:
-                    pass
-                last_err = LLMError(f"HTTP {e.code}: {body}")
-                if e.code in (401, 403, 404):
-                    raise last_err  # 认证/地址错误，重试无意义
-                if e.code == 500:
-                    time.sleep(3 * (attempt + 1))  # 中转站偶发500，退避后重试
-                    continue
-            except Exception as e:
-                last_err = LLMError(f"请求失败: {e}")
-            time.sleep(2 * (attempt + 1))  # 退避后重试
-        raise last_err
+                    message, finish, usage = self._post(payload)
+                except urllib.error.HTTPError as e2:
+                    body2 = ""
+                    try:
+                        body2 = e2.read().decode("utf-8", errors="replace")[:300]
+                    except Exception:
+                        pass
+                    finally:
+                        e2.close()
+                    raise LLMError(f"HTTP {e2.code}: {body2}") from e2
+            else:
+                raise LLMError(f"HTTP {e.code}: {body}") from e
+        self.last_usage = usage or {}
+        return {
+            "content": message.get("content") or "",
+            "reasoning": message.get("reasoning_content") or "",
+            "finish_reason": finish or "",
+            "usage": self.last_usage,
+        }
+
+    def _chat_with_retry(self, system, user, images=None, temperature=None,
+                         max_tokens=None) -> dict:
+        """带退避重试与总时长上限的单轮调用，返回 chat_result 结构。"""
+        last_err = None
+        deadline = time.monotonic() + self.total_timeout
+        for attempt in range(self.retries):
+            if time.monotonic() > deadline:
+                break
+            try:
+                return self._chat_once(system, user, images, temperature,
+                                       max_tokens)
+            except LLMError as e:
+                msg = str(e)
+                code = None
+                m = re.match(r"HTTP (\d{3})", msg)
+                if m:
+                    code = int(m.group(1))
+                if code in _FAST_FAIL_CODES:
+                    raise
+                if code is not None and code not in _RETRY_CODES:
+                    raise
+                last_err = e
+            except Exception as e:      # 连接重置、读超时、坏 JSON……
+                last_err = LLMError(f"请求失败：{type(e).__name__}: {e}")
+            if attempt + 1 < self.retries:
+                wait = min(1.5 * (2 ** attempt), 6) + random.uniform(0, 0.8)
+                if time.monotonic() + wait > deadline:
+                    break           # 剩余时间不够再试一轮，直接报错
+                time.sleep(wait)
+        raise last_err or LLMError("大模型调用失败（未获得任何响应）")
+
+    # ---------- 对外接口 ----------
+    def chat(self, system: str, user: str, images=None, temperature=None,
+             max_tokens=None) -> str:
+        """单轮对话，只要正文。images 为 [{"mime","b64"}] 时按
+        多模态 image_url 格式发送（GLM-4V / Qwen-VL 都认）。"""
+        return self._chat_with_retry(system, user, images=images,
+                                     temperature=temperature,
+                                     max_tokens=max_tokens)["content"]
 
     def chat_json(self, system: str, user: str, node_id="", images=None,
                   temperature=None, max_tokens=None) -> dict:
-        """要模型输出 JSON，最多试 3 次：解析失败就重申指令再要一遍；
-        上一次疑似截断（括号引号不平衡）的话，max_tokens 翻倍再试。"""
+        """要模型输出 JSON，最多试 retries 次。
+
+        每次都「重申指令再要一遍」；疑似截断、正文为空、finish_reason=length
+        时把 max_tokens 翻倍——思考型模型的思维链也占预算，空正文往往不是
+        模型不会答，而是预算被思考吃光了，原样重试必然还是空。"""
         reminder = "\n\n【再次提醒】请严格只输出一个合法的JSON对象，不要有任何其他文字。"
+        base_mt = max_tokens or self.max_tokens
+        mt = base_mt
         last_err = None
-        last_text = ""
-        for attempt in range(3):
-            mt = max_tokens or self.max_tokens
-            if attempt >= 1 and _looks_truncated(last_text):
-                mt = min(mt * 2, 6000)  # 疑似截断：tokens加倍重试
-            text = self.chat(system, user + (reminder if attempt else ""),
-                             images=images, temperature=temperature,
-                             max_tokens=mt)
-            last_text = text
+        for attempt in range(self.retries):
+            res = self._chat_with_retry(
+                system, user + (reminder if attempt else ""),
+                images=images, temperature=temperature, max_tokens=mt)
+            text = res["content"]
+            if text:
+                try:
+                    return _fix_latex_value(extract_json(text))
+                except LLMError as e:
+                    last_err = e
+            else:
+                last_err = LLMEmptyOutput(res["finish_reason"],
+                                          len(res["reasoning"]), mt)
+            if not text or res["finish_reason"] == "length" \
+                    or _looks_truncated(text):
+                mt = min(max(mt * 2, base_mt * 2), _MAX_TOKENS_CAP)
+
+        # 空正文 + length 表示生成预算只够思考。到常规重试上限后，若尚未
+        # 到硬上限，再追加一次 cap 预算请求；这正是用户碰到的 8192→正文空场景。
+        if isinstance(last_err, LLMEmptyOutput) and last_err.finish_reason == "length" \
+                and mt < _MAX_TOKENS_CAP:
             try:
-                return _fix_latex_value(extract_json(text))
+                res = self._chat_with_retry(
+                    system, user + reminder,
+                    images=images, temperature=temperature,
+                    max_tokens=_MAX_TOKENS_CAP)
+                if res["content"]:
+                    try:
+                        return _fix_latex_value(extract_json(res["content"]))
+                    except LLMError as e:
+                        last_err = e
+                else:
+                    last_err = LLMEmptyOutput(res["finish_reason"],
+                                              len(res["reasoning"]),
+                                              _MAX_TOKENS_CAP)
             except LLMError as e:
                 last_err = e
         raise last_err

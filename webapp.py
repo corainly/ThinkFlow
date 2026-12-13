@@ -10,22 +10,24 @@ API：
     GET  /api/presets   预置演示题目
 """
 import json
-import tempfile
 import base64
 import os
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
 
 sys_enc = None
 import sys
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from agent import bookshelf, mistakes  
+from agent import mistakes  
+from agent.tools.assets import describe_missing as _asset_warning  
 from agent.app import APP_NAME, run_agent, render_graph_svg  
 from agent.config import load_config, save_config, PROJECT_ROOT  
 from agent.llm.client import OpenAICompatClient  
@@ -33,11 +35,15 @@ from agent.llm.client import OpenAICompatClient
 WEB_DIR = PROJECT_ROOT / "web"
 PORT = int(os.environ.get("THINKFLOW_PORT") or 8765)
 
-# 课本知识索引：数据由 textbooks/知识索引/工具/build_knowledge.py 生成，
-# 电子课本 PDF 放在 textbooks/ 根下。这里只读取，不在运行时写任何文件。
+# 课本知识索引：数据由 textbooks/知识索引/工具/build_knowledge.py 生成。
+# 多书模式：知识库/index.json 列课本，知识库/<id>.json 存各书数据，
+# 新收录课本的 PDF 放 知识索引/books/；旧版 knowledge.json 仍作兜底。
+# 这里只读取，不在运行时写任何文件。
 KB_DIR = PROJECT_ROOT / "textbooks" / "知识索引"
 KB_JSON = KB_DIR / "knowledge.json"
-KB_BOOK_DIR = bookshelf.book_dir()
+KB_BOOKS = KB_DIR / "知识库"
+KB_PDF_DIR = KB_DIR / "books"
+KB_BOOK_DIR = PROJECT_ROOT / "textbooks"
 
 # PDF 导出：无头浏览器渲染独立报告页后打印为 PDF
 PRINT_TEMPLATE = """<!DOCTYPE html>
@@ -125,6 +131,8 @@ def _render_pdf_bytes(md: str, title: str):
                      (katex_dir / "contrib" / "auto-render.min.js").as_uri())
             .replace("{PLOT_JS}", (WEB_DIR / "plot.js").as_uri()))
 
+    # 无头浏览器要用的临时 HTML 与用户配置放系统临时目录：
+    # 放在 web/ 下会被当成前端资源一起打包，也会把 7MB 的 profile 留在仓库里
     print_dir = Path(tempfile.gettempdir()) / "thinkflow-print"
     print_dir.mkdir(parents=True, exist_ok=True)
     html_path = print_dir / ("print_%s.html" % uuid.uuid4().hex[:8])
@@ -181,7 +189,7 @@ def _is_within(path, root) -> bool:
 
 
 def _kb_meta() -> dict:
-    """读取知识库的元信息（不含 points，小对象高频用）。"""
+    """读取旧版单书元信息（兼容兜底用）。"""
     try:
         data = json.loads(KB_JSON.read_text(encoding="utf-8"))
     except Exception:
@@ -189,24 +197,71 @@ def _kb_meta() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _kb_pdf_path():
-    """定位电子课本 PDF：优先用 knowledge.json 登记的文件名，否则取 textbooks/ 下第一个 PDF。
-
-    只允许 textbooks/ 目录内的文件，避免被拼出任意路径。
-    """
-    meta = _kb_meta()
-    rel = ((meta.get("book") or {}).get("pdfRelative") or "").strip()
-    name = os.path.basename(rel.replace("\\", "/")) if rel else ""
-    cands = [bookshelf.pdf_path()]
-    if name:
-        cands.append(KB_BOOK_DIR / name)
+def _kb_books():
+    """课本清单：优先 知识库/index.json，没有就退回旧版单书。"""
     try:
-        cands.extend(sorted(KB_BOOK_DIR.glob("*.pdf")))
-    except OSError:
+        idx = json.loads((KB_BOOKS / "index.json").read_text(encoding="utf-8"))
+        books = [b for b in (idx.get("books") or [])
+                 if isinstance(b, dict) and b.get("id") and b.get("file")]
+        if books:
+            return books, idx.get("default")
+    except Exception:
         pass
-    for f in cands:
-        if f.is_file() and _is_within(f, KB_BOOK_DIR):
-            return f
+    meta = _kb_meta()
+    if meta:
+        title = (meta.get("book") or {}).get("title") or "教材"
+        return [{"id": "legacy", "file": "", "label": title, "title": title}], "legacy"
+    return [], None
+
+
+def _kb_pick(book_id=None):
+    """按 id 选课本；没指定或找不到就取默认/第一本。"""
+    books, default = _kb_books()
+    if not books:
+        return None, []
+    for b in books:
+        if b.get("id") == book_id:
+            return b, books
+    for b in books:
+        if b.get("id") == default:
+            return b, books
+    return books[0], books
+
+
+def _kb_data(book) -> dict:
+    """读一本课本的完整数据（章节树 + 知识点）。"""
+    path = (KB_BOOKS / book["file"]) if book.get("file") else KB_JSON
+    if not _is_within(path, KB_DIR):
+        raise ValueError("知识库路径越界：%s" % path)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _kb_pdf_path(book=None):
+    """定位某本课本的 PDF：只允许 知识索引/books 与 textbooks/ 内的文件。
+
+    多书模式下找不到本书的 PDF 就返回 None，不拿别的书顶替（否则页码全错）。
+    """
+    try:
+        data = _kb_data(book) if book else _kb_meta()
+    except Exception:
+        data = {}
+    rel = ((data.get("book") or {}).get("pdfRelative") or "").strip()
+    name = os.path.basename(rel.replace("\\", "/")) if rel else ""
+    roots = (KB_PDF_DIR, KB_BOOK_DIR)
+    if name:
+        for root in roots:
+            f = root / name
+            if f.is_file() and _is_within(f, root):
+                return f
+    if book and book.get("file"):
+        return None
+    for root in roots:
+        try:
+            for f in sorted(root.glob("*.pdf")):
+                if f.is_file() and _is_within(f, root):
+                    return f
+        except OSError:
+            pass
     return None
 
 
@@ -338,33 +393,51 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file(WEB_DIR / "app.js")
         elif path == "/plot.js":
             self._send_file(WEB_DIR / "plot.js")
-        elif path in ("/kb.js", "/kb.css", "/kp.js", "/setup.js", "/setup.css"):
+        elif path in ("/kb.js", "/kb.css", "/kp.js"):
             self._send_file(WEB_DIR / path.lstrip("/"))
-        elif path in ("/api/setup/status", "/api/setup/progress"):
-            self._send_json(bookshelf.status())
         elif path == "/api/kb":
             # 知识点索引：整本教材的结构 + 知识点，前端一次读入
+            # ?book=<id> 指定课本；响应里带 books 清单供前端渲染切换器
+            qs = parse_qs(urlsplit(self.path).query)
+            want = (qs.get("book") or [""])[0]
             try:
-                data = json.loads(KB_JSON.read_text(encoding="utf-8"))
+                book, books = _kb_pick(want)
+                if not book:
+                    raise FileNotFoundError("知识库为空")
+                data = _kb_data(book)
             except Exception as e:
                 self._send_json({
                     "error": "未找到知识库，请先运行 textbooks/知识索引/工具/build_knowledge.py",
                     "detail": str(e)[:160],
                 }, 404)
                 return
-            pdf = _kb_pdf_path()
-            data["pdfUrl"] = "/kb/pdf" if pdf else ""
+            pdf = _kb_pdf_path(book)
+            data["pdfUrl"] = ("/kb/pdf?book=" + quote(book["id"])) if pdf else ""
             data["pdfName"] = pdf.name if pdf else ""
             data["pdfSize"] = pdf.stat().st_size if pdf else 0
+            data["bookId"] = book["id"]
+            # books 清单给前端课本切换器用：带学科与规模信息，菜单里能展示
+            data["books"] = [{"id": b["id"],
+                              "label": b.get("label") or b.get("title") or b["id"],
+                              "title": b.get("title") or "",
+                              "subject": b.get("subject") or "",
+                              "points": b.get("points") or 0,
+                              "pages": b.get("pages") or 0} for b in books]
             self._send_json(data)
         elif path == "/kb/pdf":
-            self._serve_pdf(_kb_pdf_path())
+            qs = parse_qs(urlsplit(self.path).query)
+            want = (qs.get("book") or [""])[0]
+            book, _books = _kb_pick(want)
+            self._serve_pdf(_kb_pdf_path(book))
         elif path == "/favicon.svg":
             self._send_file(WEB_DIR / "favicon.svg")
         elif path == "/favicon-32.png":
             self._send_file(WEB_DIR / "favicon-32.png")
         elif path == "/apple-touch-icon.png":
             self._send_file(WEB_DIR / "apple-touch-icon.png")
+        elif path == "/api/health":
+            warn = _asset_warning()
+            self._send_json({"ok": not warn, "warning": warn})
         elif path == "/api/graph":
             self._send_json({
                 "svg": render_graph_svg(theme="css"),  # CSS变量配色，亮/暗主题即时跟随
@@ -509,21 +582,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        if self.path == "/api/setup/download":
-            self._send_json(bookshelf.start_download())
-            return
-        if self.path == "/api/setup/cancel":
-            self._send_json(bookshelf.cancel_download())
-            return
-        if self.path == "/api/setup/upload":
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-                if length <= 0:
-                    raise RuntimeError("没收到文件内容")
-                self._send_json(bookshelf.save_upload(self.rfile, length))
-            except Exception as e:                    # noqa: BLE001
-                self._send_json({"error": str(e)}, code=400)
-            return
         if self.path == "/api/mistakes/add":
             body = self._body()
             item_id = mistakes.add_item(
@@ -668,6 +726,10 @@ class Handler(BaseHTTPRequestHandler):
             for k in ("base_url", "api_key", "model"):
                 if str(body.get(k, "")).strip():
                     cfg[k] = str(body[k]).strip()
+            # 覆盖后要重算模式：load_config 里的 mode 是按落盘配置算的，
+            # 不重算的话「只测还没保存的配置」永远报缺少 base_url/api_key。
+            cfg["mode"] = "online" if (cfg.get("api_key") and cfg.get("base_url")) \
+                else "mock"
             if cfg.get("mode") != "online":
                 self._send_json({"ok": False,
                                  "error": "缺少 base_url 或 api_key，无法测试"})
@@ -676,11 +738,18 @@ class Handler(BaseHTTPRequestHandler):
                 import time as _t
                 t0 = _t.time()
                 client = OpenAICompatClient(cfg)
+                # 思考型模型的思维链也计入 max_tokens：给 8 个 token 时正文必空，
+                # 会误报「模型坏了」，所以留出余量。
                 reply = client.chat("你是连接测试助手", "收到请只回复：OK",
-                                    max_tokens=8)
-                self._send_json({"ok": True,
-                                 "ms": int((_t.time() - t0) * 1000),
-                                 "reply": (reply or "").strip()[:40]})
+                                    max_tokens=256)
+                ms = int((_t.time() - t0) * 1000)
+                if not (reply or "").strip():
+                    self._send_json({"ok": False, "ms": ms,
+                                     "error": "模型返回空正文：思考型模型预算过小，"
+                                              "或中转通道异常"})
+                    return
+                self._send_json({"ok": True, "ms": ms,
+                                 "reply": reply.strip()[:40]})
             except Exception as e:
                 self._send_json({"ok": False, "error": str(e)[:200]})
             return

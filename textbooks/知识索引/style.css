@@ -15,7 +15,7 @@
   --amber-weak: #2a2110;
   --ok: #34d399;
   --bad: #f87171;
-  --mark: rgba(245,165,36,.26);
+  --mark: rgba(245,165,36,.34);
   --mark-line: #f5a524;
   --shadow: 0 12px 32px rgba(0,0,0,.42);
   /* 动效令牌：与主站一致 */
@@ -43,7 +43,7 @@ body.light {
   --amber-weak: #fef6e7;
   --ok: #16a34a;
   --bad: #dc2626;
-  --mark: rgba(245,165,36,.30);
+  --mark: rgba(245,165,36,.36);
   --mark-line: #d97706;
   --shadow: 0 12px 32px rgba(20,30,50,.12);
 }
@@ -72,8 +72,62 @@ button:disabled { opacity: .35; cursor: default; }
 .brand b { font-size: 15px; letter-spacing: .5px; }
 .brand span { color: var(--ink3); font-size: 12px; letter-spacing: .6px; }
 .brand .sep { color: var(--line2); }
-.bookname { font-size: 12.5px; color: var(--ink2); max-width: 240px; overflow: hidden;
-  white-space: nowrap; text-overflow: ellipsis; }
+/* 课本切换器（自绘下拉，无原生 select） */
+.bookpick { position: relative; min-width: 0; display: flex; }
+.bookbtn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 8px 0 9px;
+  border: 1px solid transparent; border-radius: 9px;
+  background: none; color: var(--ink2); cursor: pointer;
+  font-size: 12.5px; max-width: 280px;
+  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease),
+              color var(--t-fast) var(--ease);
+}
+.bookbtn:hover:not(:disabled) { color: var(--ink); border-color: var(--line); background: var(--card); }
+.bookbtn:disabled { cursor: default; opacity: .85; }
+.bookbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bookbtn .bk { flex: none; color: var(--ink3); transition: color var(--t-fast) var(--ease); }
+.bookbtn:hover:not(:disabled) .bk, .bookpick.open .bookbtn .bk { color: var(--accent); }
+.bookname { min-width: 0; max-width: 190px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bookbtn .chev { flex: none; color: var(--ink3); transition: transform var(--t) var(--ease), color var(--t-fast) var(--ease); }
+.bookpick.open .bookbtn { color: var(--ink); border-color: var(--line); background: var(--card); }
+.bookpick.open .bookbtn .chev { transform: rotate(180deg); color: var(--ink2); }
+
+.bookmenu {
+  position: absolute; top: calc(100% + 7px); left: 0; z-index: 50;
+  min-width: 264px; max-width: 340px; padding: 6px;
+  background: var(--card); border: 1px solid var(--line2);
+  border-radius: var(--r); box-shadow: var(--shadow);
+  display: none;
+}
+.bookmenu.on { display: block; animation: dropIn var(--t) var(--ease-out) both; }
+.bookopt {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 8px 9px; border: 0; border-radius: 9px;
+  background: none; cursor: pointer; text-align: left;
+  animation: itemIn .3s var(--ease-out) both;
+  transition: background var(--t-fast);
+}
+.bookopt:hover, .bookopt.hover { background: var(--card2); }
+.bookopt.on { background: var(--accent-weak); }
+.bico {
+  flex: none; width: 27px; height: 27px; border-radius: 8px;
+  display: grid; place-items: center;
+  font-size: 12px; font-weight: 600;
+  color: var(--accent); background: var(--accent-weak);
+}
+.bico[data-s^="数"], .bico[data-s^="化"], .bico[data-s^="生"] {
+  color: var(--amber); background: var(--amber-weak);
+}
+.bmeta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.bmeta b { font-size: 12.5px; font-weight: 550; color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bmeta i { font-style: normal; font-size: 11px; color: var(--ink2); }
+.bookopt .tick {
+  flex: none; color: var(--accent);
+  opacity: 0; transform: scale(.55);
+  transition: opacity var(--t-fast) var(--ease), transform var(--t) var(--ease-spring);
+}
+.bookopt.on .tick { opacity: 1; transform: none; }
 
 .searchwrap { position: relative; flex: 1; max-width: 600px; margin: 0 auto; }
 .searchbox { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px;
@@ -188,8 +242,9 @@ body.light .ic-sun, body:not(.light) .ic-moon { display: none; }
 .hlclip { position: absolute; inset: 0; overflow: hidden; pointer-events: none; border-radius: 4px; }
 .hllayer { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none;
   transform-origin: 0 0; will-change: transform; }
-.hl { position: absolute; background: var(--mark); border-radius: 2px;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--mark-line) 45%, transparent);
+.hl { position: absolute; background: var(--mark); border-radius: 4px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--mark-line) 58%, transparent),
+              0 1px 6px color-mix(in srgb, var(--mark-line) 16%, transparent);
   animation: hlIn .42s var(--ease-out) both; }
 @keyframes hlIn { from { opacity: 0; transform: scaleY(.55); } to { opacity: 1; transform: none; } }
 .pgmark { position: absolute; left: 10px; top: 10px; padding: 3px 8px; border-radius: 6px;
@@ -279,7 +334,10 @@ ul.warn li { color: color-mix(in srgb, var(--bad) 72%, var(--ink)); }
 }
 @media (max-width: 1200px) {
   .shell { grid-template-columns: 240px minmax(0,1fr) 340px; }
-  .bookname { display: none; }
+  /* 课本切换是主功能，窄屏只压缩品牌文字，不隐藏选择器 */
+  .brand > span:not(.sep):not(.bookpick) { display: none; }
+  .bookname { max-width: 120px; }
+  .bookmenu { max-width: 300px; }
 }
 @media (max-width: 980px) {
   .shell { grid-template-columns: minmax(0,1fr) 330px; }
@@ -289,7 +347,9 @@ ul.warn li { color: color-mix(in srgb, var(--bad) 72%, var(--ink)); }
 @media (max-width: 780px) {
   .shell { grid-template-columns: minmax(0,1fr); grid-template-rows: 1fr 44vh; }
   .panel { border-left: 0; border-top: 1px solid var(--line); }
-  .brand .bookname, .badge { display: none; }
+  .brand > span:not(.sep):not(.bookpick), .badge { display: none; }
+  .bookname { max-width: 84px; }
+  .bookmenu { max-width: 280px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

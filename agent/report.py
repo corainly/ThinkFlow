@@ -5,6 +5,8 @@ partial=True 时只拼已完成节点的内容，给页面做流式展示。"""
 from datetime import datetime
 import json
 
+from .tools.mdrender import wrap_bare_math
+
 STYLE_NAME = {"direct": "直接求解", "stepwise": "分步推理", "tool_assisted": "工具辅助"}
 VERDICT_NAME = {"pass": "通过", "fix": "修复后通过", "fail": "未通过"}
 
@@ -33,11 +35,8 @@ def assemble_report(ctx, partial=False) -> str:
     sub = " · ".join(x for x in (u.get("subject"), u.get("topic"),
                                   u.get("question_type"), u.get("difficulty")) if x)
     if sub:
-        # 注意：不要用含中文的 strftime 格式串——Windows 英文 locale 下会
-        # 触发 UnicodeEncodeError('locale' codec can't encode ...)（GitHub CI 上就是这么炸的）
-        _n = datetime.now()
-        _stamp = "%d年%d月%d日 %02d:%02d" % (_n.year, _n.month, _n.day, _n.hour, _n.minute)
-        L.append("> {} ｜ {}".format(sub, _stamp))
+        L.append("> {} ｜ {}".format(sub,
+                  datetime.now().strftime("%Y年%m月%d日 %H:%M")))
         L.append("")
     if mode != "online":
         L.append("*离线演示 · 内置示例数据；配置大模型 API 后即为真实求解*")
@@ -48,13 +47,47 @@ def assemble_report(ctx, partial=False) -> str:
     if errors:
         L.append(f"> 运行异常：{'；'.join(errors)}")
         L.append("")
+    # 质检结论写在最显眼的位置：没把握的解答不冒充「已验证」
+    review = st.get("review") or {}
+    audit = review.get("audit") or {}
+    hard = [i for i in (audit.get("issues") or []) if i.get("level") == "hard"]
+    if not partial and review:
+        if review.get("forced_pass"):
+            L.append("> ⚠️ **自动审查未通过**：本解答经多轮修订仍有疑点"
+                     f"（{audit.get('summary') or '存在未解决问题'}），"
+                     "仅供参考，请老师复核后再使用。")
+            L.append("")
+        elif hard:
+            L.append("> ⚠️ **质检提示**：" + "；".join(i["msg"] for i in hard[:2]))
+            L.append("")
+        elif review.get("verdict") == "pass":
+            # 只声明真正跑过的机器检查，避免「什么都没验」也写「自动验算通过」
+            done = []
+            checked = int((st.get("verification") or {}).get("checked") or 0)
+            passed = int((st.get("verification") or {}).get("passed") or 0)
+            if checked:
+                done.append("自动验算 %d/%d 项" % (passed, checked))
+            if audit.get("options"):
+                done.append("选择题选项一致性（%s）" % "".join(audit["options"]))
+            n_checks = len((sol.get("self_check") or []))
+            if n_checks:
+                done.append("解答自检清单 %d 项" % n_checks)
+            if done:
+                L.append("> 自动质检：通过（已核对：" + "、".join(done)
+                         + "；其余推理由审查模型复核）。")
+            else:
+                L.append("> 自动质检：审查模型判定通过；本题没有可自动验算的数值表达式，"
+                         "关键步骤仍建议人工复核。")
+            L.append("")
     if partial:
         done = sum(1 for e in ctx.events
                    if e["type"] == "node" and e.get("status") == "done")
         L.append(f"*求解中（已完成 {done} 步），以下内容会随分析推进逐步补全。*")
         L.append("")
     if q:
-        L.append(f"**题目**：{q}")
+        # 题干常带裸上下标（_{91}^{233}Pa），补上定界符：网页能渲染，导出的
+        # Word/PDF 也能转成公式，不至于把 TeX 源码印给用户看。
+        L.append(f"**题目**：{wrap_bare_math(q)}")
         L.append("")
 
     # 一、考点与知识

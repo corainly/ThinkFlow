@@ -251,6 +251,71 @@
       box.appendChild(cap);
     }
 
+    // —— 动态演示：沿第一条曲线播放动点，读数跟着走 ——
+    // 只认 spec.anim=true；导出 Word/PDF 时是静态图，这里是网页版专属。
+    if (spec.anim && curves.length && typeof setInterval === "function") {
+      var c0 = curves[0];
+      var tracer = svgEl("g", { opacity: "0", style: "pointer-events:none" });
+      var dot = svgEl("circle", { r: 5.5, fill: palette[0], stroke: card, "stroke-width": 2 });
+      tracer.appendChild(dot);
+      svg.appendChild(tracer);
+
+      var bar = document.createElement("div");
+      bar.className = "plot-animbar";
+      var play = document.createElement("button");
+      play.type = "button";
+      play.className = "plot-play";
+      play.textContent = "▶ 动态演示";
+      var read = document.createElement("span");
+      read.className = "plot-read";
+      bar.appendChild(play);
+      bar.appendChild(read);
+      box.appendChild(bar);
+
+      var timer = 0;
+      play.addEventListener("click", function () {
+        if (timer) { clearInterval(timer); timer = 0; play.textContent = "▶ 动态演示"; return; }
+        var raw = c0.pts.filter(Boolean);
+        if (raw.length < 2) return;
+        // 折线示意图常常只有两三个顶点，直接按顶点播会「闪一下就没了」：
+        // 先按段插值成细路径，再压到 ~240 帧，任何图播放节奏都一致。
+        var walk = raw;
+        if (raw.length < 60) {
+          walk = [];
+          var per = Math.max(2, Math.round(180 / (raw.length - 1)));
+          for (var k = 0; k + 1 < raw.length; k++) {
+            var a = raw[k], b = raw[k + 1];
+            for (var j = 0; j < per; j++) {
+              var u = j / per;
+              walk.push([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]);
+            }
+          }
+          walk.push(raw[raw.length - 1]);
+        }
+        var step = Math.max(1, Math.ceil(walk.length / 240));
+        var frames = [];
+        for (var q = 0; q < walk.length; q += step) frames.push(walk[q]);
+        frames.push(walk[walk.length - 1]);
+
+        var i = 0;
+        play.textContent = "■ 停止";
+        tracer.setAttribute("opacity", "1");
+        timer = setInterval(function () {
+          if (i >= frames.length) {
+            clearInterval(timer); timer = 0;
+            tracer.setAttribute("opacity", "0");
+            play.textContent = "▶ 动态演示";
+            return;
+          }
+          var p = frames[i++];
+          dot.setAttribute("cx", sx(p[0]).toFixed(1));
+          dot.setAttribute("cy", sy(p[1]).toFixed(1));
+          read.textContent = (spec.xLabel || "x") + " = " + fmtNum(p[0]) +
+            "　" + (spec.yLabel || "y") + " = " + fmtNum(p[1]);
+        }, 30);
+      });
+    }
+
     // —— 悬停交互：十字线 + 最近点吸附 + 光标侧坐标气泡 ——
     if (!interactive) return;
     var cross = svgEl("g", { style: "pointer-events:none", opacity: "0" });

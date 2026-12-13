@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>启思 · 教材知识索引</title>
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 <header class="top">
@@ -15,7 +15,15 @@
     </svg>
     <b>启思</b><span>知识索引</span>
     <span class="sep">/</span>
-    <span class="bookname" id="bookName">加载中…</span>
+    <span class="bookpick" id="bookPick">
+      <button class="bookbtn" id="bookBtn" type="button" title="切换课本"
+              aria-haspopup="listbox" aria-expanded="false">
+        <svg class="bk" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span class="bookname" id="bookName">加载中…</span>
+        <svg class="chev" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      </button>
+      <div class="bookmenu" id="bookMenu" role="listbox" aria-label="选择课本"></div>
+    </span>
   </div>
 
   <div class="searchwrap">
@@ -93,6 +101,6 @@
 </main>
 
 <script src="vendor/pdfjs/pdf.min.js"></script>
-<script src="app.js?v=10"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>

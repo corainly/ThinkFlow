@@ -701,6 +701,21 @@ def _image_table(rid, doc_id, descr=""):
             % (borders, _image_para(rid, doc_id, descr)))
 
 
+def _browser_missing() -> bool:
+    """本机是否真的没有可截图的 Edge/Chrome。导入失败时按「有」处理，避免误报。"""
+    try:
+        from .plotrender import find_browser
+    except ImportError:
+        try:
+            from plotrender import find_browser      # 直接脚本运行时
+        except ImportError:
+            return False
+    try:
+        return not find_browser()
+    except Exception:
+        return False
+
+
 def _plot_block_xml(spec_text, images, plot_png):
     """```plot 围栏 → [标题段, 图片卡片/占位段, 说明段]。"""
     try:
@@ -726,18 +741,28 @@ def _plot_block_xml(spec_text, images, plot_png):
         out.append(_image_table(rid, len(images), title))
         out.append(_para("", space_after=60))
     else:
+        # 占位提示要说清是哪一步坏的，别一律甩给浏览器
         note = "〔坐标图像见网页版报告〕"
-        if plot_png:  # 有渲染器但没成功（多半是没找到浏览器）
+        if spec is None:
+            note = "〔坐标图规格无法解析，已跳过〕"
+        elif not plot_png:
+            pass                                  # 导出时没接渲染器，本来就只能看网页版
+        elif _browser_missing():
             note += "（本机未找到 Edge/Chrome，无法将图嵌入 Word）"
+        else:
+            note = "〔坐标图渲染失败，见网页版报告〕"
         out.append(_para(_text_run_xml(note, italic=True), center=True,
                          space_after=40))
     if caption:
+        # 图注里常带 \( \times \) 之类的行内公式；这里是纯文本段，
+        # 换成可读字符，别把 LaTeX 源码直接印进 Word。
+        cap = latex_to_text(caption).replace("\\,", "").replace("\\!", "")
         out.append('<w:p><w:pPr><w:jc w:val="center"/>'
                    '<w:spacing w:after="80"/></w:pPr>'
                    '<w:r><w:rPr><w:color w:val="5A616B"/><w:sz w:val="20"/>'
                    '<w:szCs w:val="20"/></w:rPr>'
                    '<w:t xml:space="preserve">%s</w:t></w:r></w:p>'
-                   % _x(caption))
+                   % _x(cap))
     return out
 
 

@@ -45,10 +45,21 @@ jobs:
           python-version: "3.11"
           architecture: ${{ matrix.py }}
 
-      - name: 装 PyInstaller
+      - name: 装打包与可选依赖（符号验算 / 文档导出）
         run: |
           python -m pip install --upgrade pip
           python -m pip install pyinstaller
+          python -m pip install -r requirements.txt
+
+      - name: 检查离线渲染资源（KaTeX / PDF.js）
+        shell: pwsh
+        run: |
+          foreach ($p in @("web/vendor/katex/katex.min.js",
+                           "web/vendor/katex/katex.min.css",
+                           "web/vendor/katex/fonts",
+                           "web/vendor/pdfjs/pdf.min.js")) {
+            if (-not (Test-Path $p)) { throw "缺少离线渲染资源: $p" }
+          }
 
       - name: 单元测试
         if: matrix.arch == 'amd64'

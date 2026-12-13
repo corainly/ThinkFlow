@@ -20,9 +20,8 @@ from .tools.mdrender import md_to_html
 from .workflow.engine import Workflow, WorkflowContext, END
 from .workflow.diagram import render_svg
 from .nodes import (PreprocessNode, UnderstandNode, KnowledgeNode,
-                    MistakeReviewNode, RouteNode,
-                    SolveNode, VerifyNode, ReviewNode, RepairNode,
-                    GeneralizeNode, ReportNode)
+                    MistakeReviewNode, RouteNode, SolveNode,
+                    VerifyNode, ReviewNode, RepairNode, GeneralizeNode, ReportNode)
 
 APP_NAME = "启思 ThinkFlow · 学科问题求解智能体"
 
@@ -72,7 +71,7 @@ def build_workflow() -> Workflow:
     wf.add_edge("review", "repair",
                 cond=lambda s: (s.get("review") or {}).get("verdict") in ("fix", "fail"),
                 label="fix/fail 修复")
-    wf.add_edge("repair", "review", label="修订后再审")
+    wf.add_edge("repair", "verify", label="修订后重验")
 
     wf.add_edge("generalize", "report")
     wf.add_edge("report", END)

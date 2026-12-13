@@ -1,19 +1,25 @@
 # 教材知识索引（通用）
 
 给教材 PDF 建一套「检索知识点 → 跳到课本对应页 → 原文高亮 → 显示解析」的本地工具。
-当前已收录：**人教版《普通高中教科书·物理 必修 第一册》**，4 章 19 节、107 个知识点。
+当前已收录两本：
+
+- **人教版《普通高中教科书·物理 必修 第一册》**，4 章 19 节、107 个知识点
+- **人教版《普通高中教科书·数学（A版）必修 第一册》**，5 章 24 节、130 个知识点
+
+顶部品牌栏的「课本」下拉框可随时切换，选择会记住；也可以用 `?book=math-1` 直接指定课本。
 
 ## 启动
 
 双击 `启动知识索引.bat`，浏览器会自动打开 `http://127.0.0.1:8770/index.html`。
 
-> 不要直接双击 `index.html`：浏览器在 `file://` 下会拦截 `knowledge.json` 与 PDF 的读取。
+> 不要直接双击 `index.html`：浏览器在 `file://` 下会拦截数据文件与 PDF 的读取。
 > 也可以用命令行：`python serve.py`（`--port 8771` 换端口，`--no-open` 不自动开浏览器）。
 
 ## 界面功能
 
 | 区域 | 能力 |
 |---|---|
+| 课本切换 | 顶部下拉框在多本教材间切换；换书后目录、检索、页码映射整体重建 |
 | 顶部检索 | 支持知识点名、别名、关键词，`Ctrl+K` 聚焦，↑↓ 选择、回车直达 |
 | 左栏目录 | 章 → 节 → 知识点三级；可单独展开/收起；`目录` 按钮可整体隐藏 |
 | 中间课本 | 直接渲染原始 PDF（PDF.js），**不是截图**；滚轮平滑缩放（以光标为中心）、按住拖拽平移、双击切「适页/适宽」、`←/→` 翻页 |
@@ -33,18 +39,26 @@
 ├── index.html            页面骨架
 ├── style.css             样式（与主站同一套缓动/配色令牌）
 ├── app.js                PDF 渲染、检索、跳转、高亮、缩放拖拽
-├── knowledge.json        ★ 数据（书信息 + 页码映射 + 章节树 + 知识点）
+├── 知识库/               ★ 数据目录
+│   ├── index.json        课本清单（标题/学科/文件/点数，顶部选择器据此生成）
+│   ├── physics-1.json    物理书（书信息 + 页码映射 + 章节树 + 知识点）
+│   └── math-1.json       数学书（同上）
+├── books/*.pdf           新收录课本的 PDF（/_pdf/ 优先从这里取）
+├── knowledge.json        旧版单书数据，仅作兼容兜底
 ├── serve.py              本地静态服务（支持 Range，PDF 可缓存）
 ├── 启动知识索引.bat
 ├── vendor/pdfjs/         PDF.js 3.11.174 + cmaps + 标准字体（离线可用）
-├── 数据/points/*.json    分章知识点源文件（便于人工校验/增量维护）
+├── 数据/points/*.json       物理书分章知识点源文件
+├── 数据/points-math/*.json  数学书分章知识点源文件
 └── 工具/
-    ├── extract.py        PDF 文本 → 逐页文本、页码映射、章节树
-    ├── build_knowledge.py 合并 + 校验 + 生成 knowledge.json
-    └── _work/            中间产物（content.md、book.json）
+    ├── pdf2md.py         PDF → 带页标记 Markdown（并按目录识别章/节）
+    ├── extract.py        Markdown → 逐页信息、页码映射、章节树
+    ├── assemble_points.py 按锚点定位真实页码，生成 points/*.json
+    ├── build_knowledge.py 合并 + 校验 + 生成 知识库/<id>.json
+    └── _work/<书名>/      中间产物（content.md、book.json、源稿）
 ```
 
-## 数据规格（knowledge.json）
+## 数据规格（知识库/&lt;id&gt;.json）
 
 ```jsonc
 {
@@ -70,26 +84,26 @@
 }
 ```
 
-## 新增一本教材（4 步，可复用）
+## 新增一本教材（5 步，已脚本化）
 
 ```bash
-# 0) 用 PDF 阅读工具把 PDF 抽成带页标记的 Markdown（<!-- Page N -->）
-#    本项目里由 workbuddy-pdf 完成，产物存到 工具/_work/content.md
+# 0) PDF → 带 <!-- Page N --> 标记的 Markdown，并按目录写入章/节标题
+python 工具/pdf2md.py 你的课本.pdf -o 工具/_work/新书/content.md --headings
+#    页脚页码是图形化数字、识别不出偏移时，下一步加 --offset（pdf2md 会打印它算出的值）
 
-# 1) 抽取结构 + 印刷页码映射（自动投票求偏移，输出置信度）
-python 工具/extract.py 工具/_work/content.md -o 工具/_work/book.json \
-       --title "教材名" --subject 学科 --publisher 出版社
+# 1) 抽取结构：逐页信息、页码映射、章节树
+python 工具/extract.py 工具/_work/新书/content.md -o 工具/_work/新书/book.json        --title "教材名" --subject 学科 --publisher 出版社 [--offset -7]
 
-# 2) 按章写知识点：新建 数据/points/chX.json（字段同上）
-#    每条必须有可命中原文的 anchor；页码写「课本页」，脚本会核对 pdfPage+offset
+# 2) 写知识点源稿：只写「小节 + 标题 + 锚点 + 释义」，页码不用手填
+python 工具/assemble_points.py --book 工具/_work/新书/book.json        --md 工具/_work/新书/content.md        --src 工具/_work/新书/points_src --out 数据/points-新书
 
 # 3) 合并 + 校验（页码一致性 / 章节归属 / 锚点命中 / 原文可定位）
-python 工具/build_knowledge.py --book 工具/_work/book.json --points 数据/points \
-       --md 工具/_work/content.md -o knowledge.json \
-       --pdf-rel "../你的课本.pdf"
+python 工具/build_knowledge.py --book 工具/_work/新书/book.json        --points 数据/points-新书 --md 工具/_work/新书/content.md        -o 知识库/新书.json --pdf-rel "../books/你的课本.pdf"
 
-# 4) 改 index.html 里的书名即可（前端不用动），双击 bat 打开
+# 4) 把 PDF 放进 books/，在 知识库/index.json 的 books 里加一行 → 顶部选择器自动出现
 ```
+
+`assemble_points.py` 会打印未命中的锚点，并给出全书范围内的候选页；按提示改源稿再跑一次即可。
 
 校验不通过时脚本会逐条列出问题（锚点未命中 / 页码不符 / 超出小节范围），按提示修 JSON 再跑一次即可。
 `extract.py` 对页眉页脚式页码（`12 高中物理必修第一册`、`第一章 运动的描述 13`、`序言 7`）做了兼容，

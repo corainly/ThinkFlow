@@ -3,14 +3,15 @@
 图片单独放 data/mistake_images/，JSON 里只记文件名。"""
 import json
 import re
+import sys
 import time
 from pathlib import Path
 
-try:                      # 打包运行时数据写到用户目录，源码运行时仍在项目里
-    from .config import DATA_ROOT as _DATA_ROOT
-    DATA_DIR = _DATA_ROOT / "data"
-except Exception:
-    DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+from .config import DATA_ROOT, PROJECT_ROOT
+
+# 打包版写用户数据目录；源码运行直接写项目 data/。首次启动时若用户目录
+# 还没有错题本，把随包附带的示例迁过去（有就保留用户自己的记录）。
+DATA_DIR = DATA_ROOT / "data"
 STORE = DATA_DIR / "mistakes.json"
 IMG_DIR = DATA_DIR / "mistake_images"
 
@@ -18,7 +19,23 @@ MIME_EXT = {"image/png": ".png", "image/jpeg": ".jpg",
             "image/webp": ".webp", "image/gif": ".gif"}
 
 
+def _seed_if_missing():
+    # 只在打包版首次启动时把随包示例迁到用户目录；源码运行/测试不要动。
+    if not getattr(sys, "frozen", False):
+        return
+    try:
+        if STORE.exists():
+            return
+        src = PROJECT_ROOT / "data" / "mistakes.json"
+        if src.is_file() and src.resolve() != STORE.resolve():
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            STORE.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def _load() -> dict:
+    _seed_if_missing()
     if STORE.exists():
         try:
             return json.loads(STORE.read_text(encoding="utf-8"))

@@ -104,13 +104,25 @@ _SOLVE_SCHEMA = """{{
   "expressions": [{{"expr": "可独立求值的Python算术表达式", "subs": {{"变量": 值}}, "expect": 期望数值}}],
   "equation": "若需解方程，给出形如 x**2-5*x+6=0 的表达式，否则留空",
   "confidence": "高/中/低",
-  "visual": "可选字段。先判断：给这道题配一张坐标图像是否明显更利于理解？函数图像、运动学v-t图等答案是肯定的；纯文字概念题是 否定的。肯定才输出本字段（形如下例），否定则整个字段省略：{{\"title\":\"图像标题\",\"domain\":[xmin,xmax],\"curves\":[{{\"expr\":\"x^2-5x+6（自变量一律用x，支持+ - * / ^ () 与 sin cos tan sqrt abs）\",\"label\":\"图例文字\"}}],\"points\":[{{\"x\":2,\"y\":0,\"label\":\"关键点(2,0)\"}}],\"xLabel\":\"x\",\"yLabel\":\"y\",\"caption\":\"一句话说明看图要点\"}}"
+  "self_check": [{{"item": "检查项", "ok": true, "note": "本题具体核对结果"}}],
+  "visual": "可选字段。先判断：给这道题配一张坐标图像是否明显更利于理解？函数图像、运动学v-t图等答案是肯定的；纯文字概念题是否定的。肯定才输出本字段（形如下例），否定则整个字段省略：{{\"title\":\"图像标题\",\"domain\":[xmin,xmax],\"curves\":[{{\"expr\":\"x^2-5x+6（自变量一律用x）\",\"label\":\"图例\"}}],\"points\":[{{\"x\":2,\"y\":0,\"label\":\"关键点\"}}],\"xLabel\":\"x\",\"yLabel\":\"y\",\"caption\":\"看图要点\"}}"
 }}"""
 
 _SOLVE_NOTE = (
-    "说明：expressions 用于自动验算。expr 必须是不含未知数（或已通过 subs 代换）的算式，"
-    "支持 + - * / ** sqrt(...) sin(...) cos(...) tan(...) 及常量 pi；"
-    "expect 是你算出的期望结果（数值）。"
+    "说明：expressions 用于自动验算；expr 必须是不含未知数或已通过 subs 代换的算式，"
+    "支持 + - * / ** sqrt(...) sin(...) cos(...) tan(...) 及常量 pi；expect 是期望数值。"
+)
+
+_SELF_CHECK_NOTE = (
+    "self_check 至少覆盖：物理规律、单位/量纲、方向符号、边界条件、选项对应。"
+    "逐项填写 ok 与 note。"
+)
+
+
+
+_VISUAL_NOTE = (
+    "物理模型、几何关系或运动过程题，若坐标图更利于理解就配图；"
+    "纯文字概念题不必配图，省略 visual 字段即可。"
 )
 
 STYLE_REQUIRE = {
@@ -131,6 +143,10 @@ __SCHEMA__
 __NOTE__
 __REQUIRE__
 
+__SELFCHECK__
+
+__VISUALNOTE__
+
 __MATHNOTE__
 
 【题目】__QUESTION__
@@ -142,24 +158,32 @@ __MATHNOTE__
 
 # ⑤ 解答审查（★LLM判断节点）
 REVIEW_SYSTEM = (
-    "你是严格的解题质量审查官（相当于阅卷老师）。给定题目与解答，请从正确性、"
-    "完整性、严谨性三方面审查并给出结论：pass=结果正确且过程合理；"
-    "fix=思路基本正确但有计算或表述错误；fail=方法错误或未完成。" + _json_rule()
+    "你是严格的解题质量审查官（相当于阅卷老师）。你的首要职责是拦住科学性、原则性错误："
+    "公式或物理规律用错、单位量纲不符、符号或方向反了、忽略边界条件、选择题选错项，"
+    "都属于必须打回的硬错误。只有逐条核对全部通过才能给 pass。" + _json_rule()
 )
 
 REVIEW_USER = """请审查下面这道题的解答质量，按给定JSON结构输出。
 {{
   "verdict": "pass/fix/fail 之一",
   "score": 0到10的整数,
+  "checks": [{{"item": "检查项", "ok": true, "note": "本题的具体核对结论"}}],
   "comments": "总体评价（80字以内中文）",
   "fix_instructions": "需要修改时给出具体修改意见；通过则留空"
 }}
 
-审查要点：1) 最终答案是否正确 2) 步骤逻辑是否完整严谨 3) 计算是否准确（结合验算结果）
-4) 是否符合题目要求。
+必须逐条核对（checks 至少覆盖以下几项，如实填写 ok）：
+1) 公式/物理规律选用是否正确（化学方程式配平、定律适用条件等）
+2) 单位与量纲是否一致（含单位换算、数量级是否合理）
+3) 符号与方向（正负号、电流/受力/速度方向、得失电子）
+4) 边界与特例（定义域、临界状态、是否已停止/已到达）
+5) 选择题：所选选项与推导出的量是否一一对应（逐项比对选项文字）
+6) 计算复算：关键数值与验算结果是否一致
+任何一项 ok=false，verdict 不得为 pass。若 pass，score 必须 ≥ 8。
 
 【题目】__QUESTION__
 【求解策略】__STRATEGY__
+【确定性质检（机器规则，已发现的硬问题必须处理）】__AUDIT__
 【解答】__SOLUTION__
 【验算】__VERIFICATION__
 【修复轮次】__ROUND__
@@ -257,6 +281,8 @@ def solve_prompt(style, question, subject, qtype, knowledge, strategy_reason,
     user = build(SOLVE_USER, {
         "SCHEMA": _SOLVE_SCHEMA, "NOTE": _SOLVE_NOTE,
         "REQUIRE": STYLE_REQUIRE.get(style, ""),
+        "SELFCHECK": _SELF_CHECK_NOTE,
+        "VISUALNOTE": _VISUAL_NOTE,
         "QUESTION": question or "（题目见附图）",
         "SUBJECT": subject or "待定",
         "QTYPE": qtype or "未识别", "KBTEXT": kbtext or "（无）",
@@ -267,11 +293,17 @@ def solve_prompt(style, question, subject, qtype, knowledge, strategy_reason,
     return SOLVE_SYSTEM.get(style, SOLVE_SYSTEM["stepwise"]), user
 
 
-def review_prompt(question, strategy, solution, verification, round_idx, simulate):
+def review_prompt(question, strategy, solution, verification, round_idx, simulate,
+                  audit=None):
+    audit_text = "（无）"
+    if audit:
+        bits = [f"· {i['msg']}" for i in (audit.get("issues") or [])]
+        audit_text = "\n".join(bits) if bits else "（机器规则未发现问题）"
     return REVIEW_SYSTEM, build(REVIEW_USER, {
         "QUESTION": question, "STRATEGY": strategy or "-",
         "SOLUTION": _d(solution or {}), "VERIFICATION": _d(verification or {}),
-        "ROUND": round_idx, "SIMULATE": "true" if simulate else "false"})
+        "ROUND": round_idx, "SIMULATE": "true" if simulate else "false",
+        "AUDIT": audit_text})
 
 
 def repair_prompt(question, solution, verdict, comments, round_idx):

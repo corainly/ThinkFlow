@@ -52,6 +52,45 @@
     return s.length > n ? s.slice(0, n) + '…' : s;
   }
 
+  /* 知识点名字里常带 \(...\) 公式（如「核素符号 \(_{Z}^{A}\mathrm{X}\) 的含义」）。
+     胶囊里不能塞 KaTeX 的整块 DOM——它自带 strut/多行容器，会把胶囊撑成
+     一个巨大的椭圆。这里转成纯文本 + <sub>/<sup>，紧凑且不破坏行内布局。 */
+  var TEX_WORD = /\\(?:mathrm|text|mathbf|mathit|mathsf|operatorname)\s*\{([^{}]*)\}/g;
+
+  // 常见的符号命令：名字里有公式时直接换成可读字符，比留一串 \xxx 好看
+  var SYMBOLS = {
+    alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε',
+    varepsilon: 'ε', zeta: 'ζ', eta: 'η', theta: 'θ', iota: 'ι',
+    kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π',
+    rho: 'ρ', sigma: 'σ', tau: 'τ', upsilon: 'υ', phi: 'φ',
+    varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω', infty: '∞',
+    Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π',
+    Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω', Gamma: 'Γ',
+    times: '×', cdot: '·', div: '÷', pm: '±', mp: '∓',
+    le: '≤', leq: '≤', ge: '≥', geq: '≥', ne: '≠', neq: '≠',
+    approx: '≈', sim: '∼', propto: '∝', perp: '⊥', parallel: '∥',
+    angle: '∠', triangle: '△', circ: '°', degree: '°',
+    rightarrow: '→', to: '→', leftarrow: '←', Rightarrow: '⇒',
+    leftrightarrow: '↔', Leftrightarrow: '⇔', partial: '∂',
+  };
+
+  function fmtName(s) {
+    var out = esc(String(s == null ? '' : s).trim());
+    out = out.replace(TEX_WORD, '$1');                       // \mathrm{X} → X
+    out = out.replace(/\\sqrt\s*\{([^{}]*)\}/g, '√($1)');
+    out = out.replace(/\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '$1/$2');
+    out = out.replace(/_\{([^{}]{0,20})\}/g, '<sub>$1</sub>');
+    out = out.replace(/\^\{([^{}]{0,20})\}/g, '<sup>$1</sup>');
+    out = out.replace(/_([A-Za-z0-9+\-])/g, '<sub>$1</sub>');
+    out = out.replace(/\^([A-Za-z0-9+\-])/g, '<sup>$1</sup>');
+    out = out.replace(/\\([A-Za-z]+)/g, function (m, name) {
+      return SYMBOLS.hasOwnProperty(name) ? SYMBOLS[name] : '';
+    });
+    out = out.replace(/\\[()\[\]$]/g, '');                   // 定界符 \( \) \[ \] \$
+    out = out.replace(/\\[,;! ]/g, '');                      // 间距命令
+    return out.replace(/\s{2,}/g, ' ').trim();
+  }
+
   /* ---------------- 数据 ---------------- */
 
   function load() {
@@ -162,7 +201,8 @@
         '<div class="kp-tip-foot">点击跳到课本第 ' + (sec.bookPage == null ? '—' : sec.bookPage) + ' 页 <i>›</i></div>';
     }
     var p = hit.point, s = sectionOf(p);
-    var def = clean(p.defText || p.quote || p.textbookText || '');
+    // defText 已清洗；缺它时优先用 displayText（数学书的字形映射版），避免卡片出现犪/槡 等字形
+    var def = clean(p.defText || p.displayText || p.quote || p.textbookText || '');
     return '<div class="kp-tip-head"><b>' + esc(p.title) + '</b>' +
       '<span class="kp-tip-pg">课本 P.' + (p.bookPage == null ? '—' : p.bookPage) + '</span></div>' +
       '<div class="kp-tip-sec">' + esc((s && s._chapter) || '') +
@@ -282,7 +322,8 @@
       p.dataset.kpWrapped = '1';
       p.innerHTML = '<strong>' + esc(strong.textContent) + '</strong>：' +
         names.map(function (n) {
-          return '<span class="kp-name" data-kp-name="' + esc(n) + '">' + esc(n) + '</span>';
+          return '<span class="kp-name" data-kp-name="' + esc(n) + '">' +
+            fmtName(n) + '</span>';
         }).join('<span class="kp-sep">、</span>');
     }
   }
@@ -335,6 +376,7 @@
     hide: hideTip,
     decorate: decorate,
     mark: mark,
+    fmtName: fmtName,
     wrapPointLine: wrapPointLine,
     markCardTitles: markCardTitles,
     lookup: function (name) { return S.loaded ? lookup(name) : null; },

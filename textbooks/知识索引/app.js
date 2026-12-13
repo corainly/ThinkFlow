@@ -18,6 +18,7 @@
 
   const S = {
     data: null,
+    books: [],         // 知识库/index.json 里的课本清单
     doc: null,
     pdfPage: 1,
     pageTotal: 0,
@@ -37,6 +38,8 @@
     zoomRaf: 0,
     pendingZoom: null,
     hlText: '',
+    anchorText: '',      // 兜底锚点：整句匹配不上时按锚点扩句
+    hlInfo: null,        // 调试/回归用：本次高亮的命中方式
   };
 
   const secById = {};
@@ -54,32 +57,207 @@
     localStorage.setItem('tf-index-theme', light ? 'light' : 'dark');
   }
 
-  /* ---------------- 启动 ---------------- */
+  /* ---------------- 启动 / 课本切换 ---------------- */
+  async function fetchJson(url) {
+    const r = await fetch(url, { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + url);
+    return await r.json();
+  }
+
   async function boot() {
     applyTheme();
     $('#themeBtn').onclick = toggleTheme;
+    bindUI();
 
     try {
-      const r = await fetch('knowledge.json', { cache: 'no-store' });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      S.data = await r.json();
+      const idx = await fetchJson('知识库/index.json');
+      S.books = idx.books || [];
+      populateBooks(S.books);
+      const want = new URLSearchParams(location.search).get('book') ||
+        localStorage.getItem('tf-index-book') || idx.default ||
+        (S.books[0] && S.books[0].id);
+      await switchBook(want, { first: true });
     } catch (e) {
-      showHint('无法读取 <code>knowledge.json</code>。请用 <code>启动知识索引.bat</code> 启动本地服务后访问本页（浏览器直接打开本地文件会拦截数据读取）。');
-      return;
+      // 兼容旧版单书数据（只有 knowledge.json 的情况）
+      try {
+        const data = await fetchJson('knowledge.json');
+        S.books = [{ id: 'legacy', file: 'knowledge.json',
+                     label: data.book.title || '教材' }];
+        populateBooks(S.books);
+        applyBook(data, null);
+        loadPdf({ honorHash: true });
+      } catch (e2) {
+        showHint('无法读取 <code>知识库/index.json</code>。请用 <code>启动知识索引.bat</code> 启动本地服务后访问本页（浏览器直接打开本地文件会拦截数据读取）。');
+      }
     }
+  }
 
-    S.data.chapters.forEach(c => (c.sections || []).forEach(s => { secById[s.id] = s; }));
-    S.data.points.forEach(p => { ptById[p.id] = p; });
+  /* ---------------- 课本切换器（自绘下拉，不用原生 select） ----------------
+   * 与主程序课本页同一套交互：按钮 + 浮层菜单 + 完整键盘操作 */
+  const bookPick = { open: false, hover: 0, ids: [] };
 
-    $('#bookName').textContent = S.data.book.title || '';
-    $('#bookName').title = S.data.book.title || '';
-    $('#statBadge').textContent = `${S.data.stats.points} 个知识点 · ${S.data.stats.sections} 节`;
-    $('#pageTotal').textContent = S.data.pageCount;
-    document.title = `${S.data.book.title || '教材'} · 知识索引`;
+  function populateBooks(books) {
+    bookPick.ids = books.map(b => b.id);
+    $('#bookBtn').disabled = books.length < 2;   // 单本书：按钮纯展示
+    syncBookButton();
+    const menu = $('#bookMenu');
+    menu.innerHTML = books.map((b, i) => {
+      const subj = String(b.subject || b.label || b.title || b.id || '书');
+      const meta = [];
+      if (b.points) meta.push(b.points + ' 个知识点');
+      if (b.pages) meta.push(b.pages + ' 页');
+      return `<button class="bookopt" type="button" role="option" data-i="${i}"
+                 aria-selected="false"
+                                  title="${esc(b.title || b.label || '')}">
+        <span class="bico" data-s="${esc(subj)}">${esc(subj.charAt(0))}</span>
+        <span class="bmeta"><b>${esc(b.label || b.title || b.id)}</b>${
+          meta.length ? `<i>${esc(meta.join(' · '))}</i>` : ''}</span>
+        <svg class="tick" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+      </button>`;
+    }).join('');
+    // 当前书信息要等 switchBook 拉到数据后才知道，先按 bookCurIndex 打状态
+    [...menu.querySelectorAll('.bookopt')].forEach((n, i) => {
+      n.classList.toggle('on', i === bookCurIndex());
+    });
+    setBookOpen(false);
+  }
 
+  /* 当前书下标；取不到时落在第一本 */
+  function bookCurIndex() {
+    const books = S.books || [];
+    let i = books.findIndex(b => b.id === (S.curBookId || (books[0] && books[0].id)));
+    if (i < 0) i = 0;
+    return books.length ? i : -1;
+  }
+
+  function syncBookButton() {
+    const b = (S.books || [])[bookCurIndex()];
+    $('#bookName').textContent = b ? (b.label || b.title || b.id) : '未找到课本';
+    $('#bookBtn').title = b ? (b.title || b.label || '') : '';
+    const cur = bookCurIndex();
+    [...document.querySelectorAll('#bookMenu .bookopt')].forEach((n, i) => {
+      n.classList.toggle('on', i === cur);
+      n.setAttribute('aria-selected', i === cur ? 'true' : 'false');
+    });
+  }
+
+  function setBookOpen(v) {
+    const pick = $('#bookPick');
+    const btn = $('#bookBtn');
+    const menu = $('#bookMenu');
+    if (!pick || !btn || !menu) return;
+    if (btn.disabled) v = false;
+    bookPick.open = v;
+    pick.classList.toggle('open', v);
+    menu.classList.toggle('on', v);        // 菜单显隐由 .on 控制
+    btn.setAttribute('aria-expanded', v ? 'true' : 'false');
+    if (v) {
+      bookPick.hover = Math.max(0, bookCurIndex());
+      syncBookHover();
+    }
+  }
+
+  function syncBookHover() {
+    const opts = document.querySelectorAll('#bookMenu .bookopt');
+    opts.forEach((n, i) => n.classList.toggle('hover', i === bookPick.hover));
+    if (opts[bookPick.hover]) opts[bookPick.hover].scrollIntoView({ block: 'nearest' });
+  }
+
+  function pickBook(i) {
+    const id = bookPick.ids[i];
+    setBookOpen(false);
+    if (id && id !== (S.books || [])[bookCurIndex()]?.id) {
+      switchBook(id).catch(err => showHint('课本切换失败：' + esc(err.message)));
+    }
+  }
+
+  function bindBookPick() {
+    const pick = $('#bookPick');
+    if (!pick) return;
+    $('#bookBtn').addEventListener('click', () => setBookOpen(!bookPick.open));
+    $('#bookMenu').addEventListener('click', e => {
+      const b = e.target.closest('.bookopt');
+      if (b) pickBook(+b.dataset.i);
+    });
+    document.addEventListener('click', e => {
+      if (bookPick.open && !e.target.closest('#bookPick')) setBookOpen(false);
+    });
+    // 键盘：↑↓ 移动、Enter/空格 选书、Esc/Home/End 与原生列表框一致
+    pick.addEventListener('keydown', e => {
+      const n = bookPick.ids.length;
+      if (!n) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!bookPick.open) { setBookOpen(true); return; }
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        bookPick.hover = (bookPick.hover + step + n) % n;
+        syncBookHover();
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        if (bookPick.open) { e.preventDefault(); pickBook(bookPick.hover); }
+      } else if (e.key === 'Escape') {
+        if (bookPick.open) { e.preventDefault(); setBookOpen(false); }
+      } else if (e.key === 'Home') {
+        if (bookPick.open) { e.preventDefault(); bookPick.hover = 0; syncBookHover(); }
+      } else if (e.key === 'End') {
+        if (bookPick.open) { e.preventDefault(); bookPick.hover = n - 1; syncBookHover(); }
+      }
+    });
+  }
+
+  /* 换书：清掉旧书的渲染/检索/面板状态，再载入新书数据与 PDF */
+  async function switchBook(id, o = {}) {
+    let meta = (S.books || []).find(b => b.id === id);
+    if (!meta && S.books && S.books.length) meta = S.books[0];
+    const data = meta ? await fetchJson('知识库/' + meta.file)
+                      : await fetchJson('knowledge.json');
+    resetBookState(!o.first);
+    S.curBookId = meta ? meta.id : 'legacy';
+    applyBook(data, meta);
+    try { localStorage.setItem('tf-index-book', meta ? meta.id : 'legacy'); } catch (err) {}
+    syncBookButton();
+    loadPdf({ honorHash: !!o.first });
+  }
+
+  function resetBookState(clearHash = true) {
+    S.doc = null; S.page = null; S.pdfPage = 1; S.pageTotal = 0;
+    S.base = null; S.viewport = null; S.scale = 1; S.renderScale = 1;
+    S.cur = null; S.results = []; S.ridx = -1; S.hlText = ''; S.anchorText = ''; S.hlInfo = null;
+    S.renderTask = null; S.rendering = false; S.pendingRender = null;
+    $('#hlLayer').innerHTML = '';
+    $('#results').classList.remove('on');
+    $('#q').value = '';
+    $('#panel').innerHTML = defaultPanelHtml();
+    $('#hint').classList.remove('hide');
+    $('#hint').innerHTML = '<div>正在加载电子课本…</div>';
+    $('#pageTotal').textContent = '—';
+    $('#bookPageBadge').textContent = '课本 —';
+    $('#pgmark').textContent = 'P.1';
+    // 首次带 #pt= 深链接进来时保留 hash，交给 loadPdf 处理；换书时才清掉
+    if (clearHash && location.hash) {
+      try { history.replaceState(null, '', location.pathname); } catch (e) {}
+    }
+  }
+
+  function defaultPanelHtml() {
+    return `<div class="empty"><b>选一个知识点开始</b>
+      左侧目录按「章 → 节 → 知识点」组织；<br>
+      顶部检索支持别名与关键词，回车直达对应页面；<br>
+      跳转后课本会自动高亮该知识点所在段落。</div>`;
+  }
+
+  function applyBook(data, meta) {
+    S.data = data;
+    Object.keys(secById).forEach(k => delete secById[k]);
+    Object.keys(ptById).forEach(k => delete ptById[k]);
+    data.chapters.forEach(c => (c.sections || []).forEach(s => { secById[s.id] = s; }));
+    data.points.forEach(p => { ptById[p.id] = p; });
+
+    const title = (meta && meta.title) || data.book.title || '教材';
+    $('#statBadge').textContent = `${data.stats.points} 个知识点 · ${data.stats.sections} 节`;
+    $('#pageTotal').textContent = data.pageCount;
+    $('#pageInput').value = 1;
+    document.title = `${title} · 知识索引`;
     buildTree();
-    bindUI();
-    loadPdf();
   }
 
   function showHint(html) {
@@ -143,10 +321,15 @@
   }
 
   /* ---------------- PDF 加载 ---------------- */
-  async function loadPdf() {
+  async function loadPdf(opts = {}) {
     if (!window.pdfjsLib) {
       showHint('PDF 渲染组件未加载（<code>vendor/pdfjs/pdf.min.js</code> 缺失）。');
       return;
+    }
+    // 换书时先把上一本销毁，26MB 的教科书不该同时占两份内存
+    if (S.doc) {
+      try { await S.doc.destroy(); } catch (e) {}
+      S.doc = null;
     }
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdfjs/pdf.worker.min.js';
 
@@ -155,8 +338,7 @@
     const candidates = [
       fname ? '_pdf/' + encodeURIComponent(fname) : '',
       rel,
-      '_pdf/' + encodeURIComponent('普通高中教科书·物理必修 第一册-2.pdf'),
-      '../普通高中教科书·物理必修 第一册-2.pdf',
+      rel ? encodeURI(rel) : '',
     ].filter(Boolean);
 
     let lastErr = null;
@@ -194,7 +376,7 @@
     const hint = $('#hint');
     hint.classList.remove('hide');
     hint.innerHTML = '<div>正在载入电子课本…<div class="bar"><i></i></div>' +
-      '<div style="margin-top:8px;font-size:12px;color:var(--ink3)">首次打开需读入约 13 MB 的原始 PDF，之后会走缓存</div></div>';
+      '<div style="margin-top:8px;font-size:12px;color:var(--ink3)">首次打开需把整本 PDF 读入内存，之后走浏览器缓存</div></div>';
     const bar = hint.querySelector('.bar i');
     const res = await fetch(url, { cache: 'force-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -292,7 +474,7 @@
       updatePageChrome(n);
 
       const anchor = opts.anchor || '';
-      if (anchor) await highlight(anchor, { scroll: opts.scroll !== false });
+      if (anchor) await highlight(anchor, { scroll: opts.scroll !== false, fallback: opts.fallback || '' });
 
       if (keep) {
         wrap.scrollLeft = keep.sl;
@@ -343,59 +525,344 @@
     $('#pgmark').textContent = b ? `课本 P.${b} · PDF ${n}` : `PDF ${n}`;
   }
 
-  /* ---------------- 原文高亮（整句，含公式） ---------------- */
-  async function highlight(text, o = {}) {
-    const target = norm(text);
-    if (!target || !S.page) return false;
-    let tc;
-    try { tc = await S.page.getTextContent(); } catch (e) { return false; }
+  /* ---------------- 原文高亮（精确到字） ----------------
+   * 与主程序课本页（web/kb.js）同一套算法，三个精度点：
+   * 1) 匹配层：PDF 文本层与抽取原文常有全角/半角、私用区装饰字形、
+   *    脚注错位等差异；两侧做同样的「折叠归一」后匹配，不中再做
+   *    双向跳跃预算的逐字对齐，最后才退到锚点扩句（只扩一句）。
+   * 2) 横向：item 内字符并非等宽，用 canvas 度量每字真实宽度，
+   *    等比映射到 item.width，起止位置即真实字形位置。
+   * 3) 纵向：用 PDF.js 给出的字体 ascent/descent 定带。数学书子集
+   *    字体 ascent 仅 0.709，旧的「基线−字高」模型会让黄带整体偏高。 */
+  const SPACE_RE = /[\s\u00a0\u2000-\u200b]/;
+  const FW_SYM = { '（': '(', '）': ')', '＋': '+', '－': '-',
+                   '＝': '=', '＜': '<', '＞': '>', '．': '.', '｜': '|' };
+  /* 数学书斜体拉丁字母在文本层里是 CJK 区的生僻字（犪=a、狀=n、槡=√）；
+     一对一折叠，target 与文本层同规则，索引仍可回溯。 */
+  const MATH_GLYPH = {
+    '狓': 'x', '狔': 'y', '狕': 'z', '犪': 'a', '犫': 'b', '犮': 'c', '犱': 'd',
+    '犲': 'e', '犳': 'f', '犵': 'g', '犺': 'h', '犻': 'i', '犼': 'j', '犽': 'k',
+    '犾': 'l', '犿': 'm', '狀': 'n', '狅': 'o', '狆': 'p', '狇': 'q', '狉': 'r',
+    '狊': 's', '狋': 't', '狌': 'u', '狏': 'v', '狑': 'w', '犃': 'A', '犅': 'B',
+    '犆': 'C', '犇': 'D', '犈': 'E', '犉': 'F', '犌': 'G', '犎': 'H', '犐': 'I',
+    '犑': 'J', '犓': 'K', '犔': 'L', '犕': 'M', '犖': 'N', '犗': 'O', '犘': 'P',
+    '犙': 'Q', '犚': 'R', '犛': 'S', '犜': 'T', '犝': 'U', '犞': 'V', '犠': 'W',
+    '犡': 'X', '犢': 'Y', '犣': 'Z', '槡': '√',
+  };
 
-    const items = [];
-    let full = '';
-    for (const it of tc.items) {
-      const s = norm(it.str);
-      if (!s) continue;
-      items.push({ it, start: full.length, len: s.length });
-      full += s;
-    }
-    let idx = full.indexOf(target);
-    if (idx < 0 && target.length > 24) {
-      const head = target.slice(0, 24);
-      const j = full.indexOf(head);
-      if (j >= 0) { idx = j; }
-    }
-    if (idx < 0) return false;
-    const end = idx + Math.min(target.length, full.length - idx);
+  const foldChar = ch => {
+    const c = ch.charCodeAt(0);
+    if (c >= 0xE000 && c <= 0xF8FF) return null;      // 私用区装饰字形剔除
+    if ((c >= 0xFF10 && c <= 0xFF19) || (c >= 0xFF21 && c <= 0xFF3A) ||
+        (c >= 0xFF41 && c <= 0xFF5A)) return String.fromCharCode(c - 0xFEE0);
+    if (MATH_GLYPH[ch]) return MATH_GLYPH[ch];
+    return FW_SYM[ch] || ch;
+  };
 
-    const rects = [];
-    for (const m of items) {
-      if (m.start + m.len <= idx || m.start >= end) continue;
-      const t = pdfjsLib.Util.transform(S.viewport.transform, m.it.transform);
-      const h = Math.hypot(t[2], t[3]);
-      const w = m.it.width * S.viewport.scale;
-      if (w < 3 || h < 3) continue;
-      rects.push({ left: t[4], top: t[5] - h, width: w, height: h * 1.08 });
+  /* 匹配用归一：去空白 + 折叠 + 剔除 PUA/控制符（两侧同规则） */
+  const normFor = s => {
+    let out = '';
+    for (const ch of String(s == null ? '' : s)) {
+      if (SPACE_RE.test(ch)) continue;
+      const c = ch.charCodeAt(0);
+      if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0xfeff ||
+          (c >= 0x200b && c <= 0x200f)) continue;
+      const f = foldChar(ch);
+      if (f === null) continue;
+      out += f;
     }
-    if (!rects.length) return false;
+    return out;
+  };
 
-    rects.sort((a, b) => a.top - b.top || a.left - b.left);
-    // 按“行”合并：同一行（纵向有重叠）的碎片并成一条，避免公式上下标碎成小方块
-    const merged = [];
-    for (const r of rects) {
-      const line = merged.find(l => r.top < l.bottom - 2 && l.top < r.top + r.height - 2);
-      if (line) {
-        line.left = Math.min(line.left, r.left);
-        line.right = Math.max(line.right, r.left + r.width);
-        line.top = Math.min(line.top, r.top);
-        line.bottom = Math.max(line.bottom, r.top + r.height);
-      } else {
-        merged.push({ left: r.left, right: r.left + r.width, top: r.top, bottom: r.top + r.height });
+  /* 文本层索引：text 为归一串；toks 记每个归一字来自哪个 item、
+   * 以及它在 item 干净子串 sub（保留原字形）里的下标 */
+  const buildLayer = tc => {
+    let text = '';
+    const toks = [], items = [];
+    tc.items.forEach((it, idx) => {
+      if (!it.str || !it.transform) { items.push(null); return; }
+      let sub = '';
+      const map = [];
+      for (let k = 0; k < it.str.length; k++) {
+        const ch = it.str.charAt(k);
+        if (SPACE_RE.test(ch)) { map.push(-1); continue; }
+        const f = foldChar(ch);
+        if (f === null) { map.push(-1); continue; }
+        map.push(sub.length);
+        sub += ch;
+        toks.push({ i: idx, s: text.length, m: sub.length - 1 });
+        text += f;
+      }
+      items.push({ it, sub, map });
+    });
+    return { text, toks, items };
+  };
+
+  /* 双向模糊对齐：层多字跳层、目标多字跳目标，各有预算 */
+  const alignFrom = (full, target, start, headLen) => {
+    const budgetF = Math.min(14, Math.max(4, Math.round(target.length * 0.18)));
+    const budgetT = Math.min(10, Math.max(3, Math.round(target.length * 0.12)));
+    let p = start + headLen, t = headLen, sf = 0, st = 0;
+    while (t < target.length && p < full.length) {
+      if (full.charAt(p) === target.charAt(t)) { p++; t++; continue; }
+      if (sf < budgetF && full.charAt(p + 1) === target.charAt(t)) { sf++; p++; continue; }
+      if (st < budgetT && full.charAt(p) === target.charAt(t + 1)) { st++; t++; continue; }
+      if (sf < budgetF) { sf++; p++; continue; }
+      if (st < budgetT) { st++; t++; continue; }
+      break;
+    }
+    return t >= target.length * 0.92 ? { start, end: p, exact: false } : null;
+  };
+
+  /* 定位：精确优先；失败按多档头长模糊对齐，每个出现处都试 */
+  const locate = (full, target) => {
+    const i = full.indexOf(target);
+    if (i >= 0) return { start: i, end: i + target.length, exact: true };
+    if (target.length < 6) return null;
+    for (const headLen of [18, 12, 8, 6, 4]) {
+      const head = target.slice(0, headLen);
+      let from = 0, at;
+      while ((at = full.indexOf(head, from)) >= 0) {
+        const span = alignFrom(full, target, at, headLen);
+        if (span) return span;
+        from = at + 1;
       }
     }
+    return null;
+  };
+
+  /* 句末判定：全角句读直接算；折叠出的 '.' 夹在数字/字母之间按小数点跳过 */
+  const isTerm = (full, k) => {
+    const ch = full.charAt(k);
+    if ('。！？；'.includes(ch)) return true;
+    if (ch === '.') {
+      const d = /[0-9A-Za-z]/;
+      const prev = k > 0 ? full.charAt(k - 1) : '';
+      const next = k + 1 < full.length ? full.charAt(k + 1) : '';
+      return !(d.test(prev) && d.test(next));
+    }
+    return false;
+  };
+
+  /* 锚点兜底句：只扩到锚点所在句，不再吞整段 */
+  const sentenceAt = (full, at, len, wantLen) => {
+    let start = at;
+    const minStart = Math.max(0, at - 48);
+    while (start > minStart && !isTerm(full, start - 1)) start--;
+    let end = Math.min(full.length, at + Math.max(len, 1));
+    let cap = Math.min(48, Math.round((wantLen || 24) * 0.8));
+    if ((wantLen || 0) > 80) cap = Math.min(cap, 32);
+    const maxEnd = Math.min(full.length, end + Math.max(cap, 12));
+    while (end < maxEnd && !isTerm(full, end - 1)) end++;
+    return { start, end };
+  };
+
+  /* 锚点多次出现时，优先选上下文带定义提示词的位置 */
+  const bestAnchorAt = (full, fb, wantLen) => {
+    if (!fb) return -1;
+    const cues = /一般地|如果|设|对于|叫做|称为|规定|定义|性质|公式|定理|这就是说/;
+    const ats = [];
+    let from = 0, at;
+    while ((at = full.indexOf(fb, from)) >= 0) {
+      ats.push(at);
+      from = at + 1;
+      if (ats.length >= 8) break;
+    }
+    if (!ats.length) return -1;
+    let best = ats[0], bestScore = -1e9;
+    ats.forEach((a, i) => {
+      const win = full.slice(Math.max(0, a - 60), a + fb.length + 80);
+      let s = cues.test(win) ? 4 : 0;
+      if (wantLen) {
+        const est = fb.length + Math.min(48, Math.round(wantLen * 0.8));
+        s -= Math.min(2, Math.abs(est - wantLen) / 60);
+      }
+      s -= i * 0.05;
+      if (s > bestScore) { bestScore = s; best = a; }
+    });
+    return best;
+  };
+
+  /* canvas 度量器：惰性建一个共用，量横向占比即可 */
+  let mctx = null;
+  const measureCtx = () => mctx || (mctx = document.createElement('canvas').getContext('2d'));
+
+  /* 满宽字符判定：CJK、全角形式、CJK 标点等（原字判定，不看折叠结果） */
+  const isFullW = c =>
+    (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) ||
+    (c >= 0xFF01 && c <= 0xFF60) || (c >= 0x3000 && c <= 0x303F) ||
+    (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0x2018 && c <= 0x201D);
+
+  /* 逐字体标定「视觉字号 / 文本矩阵字高」：
+   * 数学书的子集字体 FontMatrix 把字形轮廓缩了一半，矩阵字高 h 有水分，
+   * 但满宽字符步进宽不受影响；物理书常规字体两者相等。
+   * 逐字体取满宽串「步进宽 ÷ 字高」的中位，两种教材都贴得住。 */
+  const calFontRatio = (tc, scale) => {
+    const byFont = {};
+    const ratios = [];
+    tc.items.forEach(it => {
+      if (!it.str || !it.transform || it.width <= 0) return;
+      let clean = '', full = true;
+      for (let k = 0; k < it.str.length; k++) {
+        const ch = it.str.charAt(k);
+        if (SPACE_RE.test(ch)) { full = false; break; }   // 标定样本要求无空白
+        if (!isFullW(ch.charCodeAt(0))) { full = false; break; }
+        clean += ch;
+      }
+      if (!full || clean.length < 2) return;
+      const t = pdfjsLib.Util.transform([scale, 0, 0, -scale, 0, 0], it.transform);
+      const h = Math.hypot(t[2], t[3]);
+      if (!h) return;
+      const r = it.width * scale / clean.length / h;
+      if (!(r > 0.2 && r < 1.6)) return;
+      (byFont[it.fontName] = byFont[it.fontName] || []).push(r);
+    });
+    const med = arr => {
+      arr = arr.slice().sort((a, b) => a - b);
+      return arr.length ? arr[arr.length >> 1] : 1;
+    };
+    Object.keys(byFont).forEach(f => {
+      if (byFont[f].length >= 2) ratios.push(med(byFont[f]));
+    });
+    const pageK = med(ratios);
+    const bodyH = med(tc.items.filter(it => it.str && it.transform && it.str.length >= 3)
+      .map(it => {
+        const t = pdfjsLib.Util.transform([scale, 0, 0, -scale, 0, 0], it.transform);
+        return Math.hypot(t[2], t[3]);
+      }).filter(h => h > 0));
+    return {
+      bodyH: bodyH || 0,
+      ratio: fontName =>
+        (byFont[fontName] && byFont[fontName].length >= 2 && med(byFont[fontName])) || pageK,
+    };
+  };
+
+  /* 原文里带脚注「①（masspoint）」时 PDF 文本层常把它排到别处，
+   * 准备一份去掉脚注/英文注释的匹配串，两个都试 */
+  const cleanDef = t => String(t == null ? '' : t)
+    .replace(/[\u2460-\u2473]/g, '')
+    .replace(/\uff08[A-Za-z\uFF21-\uFF3A\uFF41-\uFF5A\s.\-]{2,}\uff09/g, '')
+    .replace(/\([A-Za-z\uFF21-\uFF3A\uFF41-\uFF5A\s.\-]{2,}\)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  async function highlight(text, o = {}) {
+    if (!S.page || !S.viewport) return false;
+    const target = normFor(text);
+    const alt = normFor(cleanDef(text));
+    let tc;
+    try { tc = await S.page.getTextContent(); } catch (e) { return false; }
+    const ly = buildLayer(tc);
+
+    let span = null, mode = 'none';
+    if (target && (span = locate(ly.text, target))) mode = span.exact ? 'exact' : 'fuzzy';
+    if (!span && alt && alt !== target && (span = locate(ly.text, alt))) {
+      mode = span.exact ? 'exact' : 'fuzzy';
+    }
+    if (!span) {
+      const fb = normFor(o.fallback || '');
+      let at = fb.length >= 6 ? bestAnchorAt(ly.text, fb, target.length) : -1;
+      if (at < 0 && fb && fb.length >= 6) {
+        const fz = locate(ly.text, fb);
+        at = fz ? fz.start : -1;
+      }
+      if (at >= 0) { span = sentenceAt(ly.text, at, fb.length, target.length); mode = 'anchor'; }
+    }
+    S.hlInfo = {
+      mode,
+      hit: span ? Math.min(span.end, ly.text.length) - span.start : 0,
+      target: target.length,
+    };
+    if (!span) return false;
+    const idx = span.start, end = Math.min(span.end, ly.text.length);
+    const vp = S.viewport;
+
+    // 归一字区间 → 每个 item 被覆盖的 sub 下标区间
+    const byItem = new Map();
+    for (const tok of ly.toks) {
+      if (tok.s < idx || tok.s >= end) continue;
+      const rec = byItem.get(tok.i);
+      if (!rec) byItem.set(tok.i, { a: tok.m, b: tok.m + 1 });
+      else { if (tok.m < rec.a) rec.a = tok.m; if (tok.m + 1 > rec.b) rec.b = tok.m + 1; }
+    }
+
+    /* 纵向标尺按满宽步进标定（见 calFontRatio 注释） */
+    const fontRatio = calFontRatio(tc, vp.scale);
+
+    const m = measureCtx();
+    const rects = [];
+    byItem.forEach((rec, key) => {
+      const ent = ly.items[key];
+      if (!ent || !ent.it.transform) return;
+      const it = ent.it;
+      const t = pdfjsLib.Util.transform(vp.transform, it.transform);
+      const h = Math.hypot(t[2], t[3]);
+      const W = it.width * vp.scale;
+      if (!W || !h) return;
+      m.font = Math.max(1, Math.round(h)) + 'px sans-serif';
+      const total = m.measureText(ent.sub).width;
+      let f0, f1;
+      if (!total) {                                   // 度量失败退化为均匀切分
+        f0 = rec.a / Math.max(1, ent.sub.length);
+        f1 = rec.b / Math.max(1, ent.sub.length);
+      } else {
+        f0 = m.measureText(ent.sub.slice(0, rec.a)).width / total;
+        f1 = m.measureText(ent.sub.slice(0, rec.b)).width / total;
+      }
+      // 纵向：CJK 墨迹大致占 [基线−0.82v, 基线+0.10v]，v 为标定出的视觉字号
+      let v = fontRatio.ratio(it.fontName) * h;
+      if (fontRatio.bodyH) {
+        v = Math.max(fontRatio.bodyH * 0.75, Math.min(fontRatio.bodyH * 1.35, v));
+      }
+      rects.push({
+        left: t[4] + f0 * W,
+        top: t[5] - 0.82 * v - 1,
+        width: Math.max(1.5, (f1 - f0) * W),
+        height: 0.92 * v + 2,
+      });
+    });
+    if (!rects.length) return false;
+
+    /* 两阶段合并，避免一行被拆成几条互相重叠的带（半透明叠色会出接缝）：
+     * ① 先按纵向重叠聚类成“行”——公式的上下标、括号里的英文注释基线
+     *    常与正文差 2~5px，直接按 top 排序会在行中间断链；
+     * ② 行内按 x 合并，段间空隙小于 1.6 倍行高就视作同一段。 */
+    rects.sort((a, b) => a.top - b.top || a.left - b.left);
+    const rows = [];
+    for (const r of rects) {
+      const row = rows.find(o =>
+        Math.min(r.top + r.height, o.bottom) - Math.max(r.top, o.top) >
+        Math.min(r.height, o.bottom - o.top) * 0.42);
+      if (row) {
+        row.top = Math.min(row.top, r.top);
+        row.bottom = Math.max(row.bottom, r.top + r.height);
+        row.rs.push(r);
+      } else {
+        rows.push({ top: r.top, bottom: r.top + r.height, rs: [r] });
+      }
+    }
+    const merged = [];
+    for (const row of rows) {
+      const rs = row.rs.slice().sort((a, b) => a.left - b.left);
+      const tol = Math.max(6, (row.bottom - row.top) * 1.9);
+      let seg = null;
+      for (const r of rs) {
+        if (seg && r.left - seg.right <= tol) {
+          seg.right = Math.max(seg.right, r.left + r.width);
+          seg.top = Math.min(seg.top, r.top);
+          seg.bottom = Math.max(seg.bottom, r.top + r.height);
+        } else {
+          if (seg) merged.push(seg);
+          seg = { left: r.left, right: r.left + r.width, top: r.top, bottom: r.top + r.height };
+        }
+      }
+      if (seg) merged.push(seg);
+    }
+    merged.sort((a, b) => a.top - b.top || a.left - b.left);
 
     const layer = $('#hlLayer');
     layer.innerHTML = '';
-    let first = null;
+    let minTop = null, maxBottom = null;
     merged.forEach((l, i) => {
       const d = el('div', 'hl');
       d.style.left = (l.left - 2) + 'px';
@@ -404,14 +871,20 @@
       d.style.height = (l.bottom - l.top + 2) + 'px';
       d.style.animationDelay = Math.min(i * 45, 400) + 'ms';
       layer.appendChild(d);
-      if (!first || l.top < first.top) first = { top: l.top };
+      if (minTop === null || l.top < minTop) minTop = l.top;
+      if (maxBottom === null || l.bottom > maxBottom) maxBottom = l.bottom;
     });
 
-    if (!first) return false;
+    if (minTop === null) return false;
     const wrap = $('#canvaswrap');
-    const y = first.top;
-    if (o.scroll !== false && (y < wrap.scrollTop + 24 || y > wrap.scrollTop + wrap.clientHeight - 80)) {
-      wrap.scrollTo({ top: Math.max(0, y - 100), behavior: 'smooth' });
+    if (o.scroll !== false) {
+      const vh = wrap.clientHeight;
+      if (minTop < wrap.scrollTop + 24 || maxBottom > wrap.scrollTop + vh - 24) {
+        const top = (maxBottom - minTop) > vh - 140
+          ? Math.max(0, minTop - 32)
+          : Math.max(0, minTop - 100);
+        wrap.scrollTo({ top, behavior: 'smooth' });
+      }
     }
     return true;
   }
@@ -419,11 +892,13 @@
   /* ---------------- 跳转 ---------------- */
   function jumpToPoint(p) {
     S.hlText = p.textbookText || p.anchor || '';
-    renderPage(p.pdfPage, { anchor: S.hlText });
+    S.anchorText = p.anchor || '';
+    renderPage(p.pdfPage, { anchor: S.hlText, fallback: S.anchorText });
   }
   function jumpToSection(sec) {
     S.cur = null;
     S.hlText = '';
+    S.anchorText = '';
     markActive(null);
     renderPage(sec.pdfPage);
     renderSectionPanel(sec);
@@ -583,7 +1058,7 @@
         <div class="block">
           <div class="blabel">课本定位</div>
           <div class="loc">${esc(p.location || '')}<br>课本第 ${p.bookPage ?? '—'} 页 · PDF 第 ${p.pdfPage} 页</div>
-          <div class="quote">${esc(p.textbookText || '')}</div>
+          <div class="quote">${esc(p.displayText || p.textbookText || '')}</div>
         </div>
 
         ${p.exam ? `
@@ -661,7 +1136,7 @@
   function setFit(mode) {
     S.fit = mode;
     updateZoomUI();
-    renderPage(S.pdfPage, { anchor: S.cur ? S.hlText : '' });
+    renderPage(S.pdfPage, { anchor: S.cur ? S.hlText : '', fallback: S.anchorText });
   }
 
   function zoomCenter(factor) {
@@ -814,6 +1289,7 @@
 
   /* ---------------- 交互绑定 ---------------- */
   function bindUI() {
+    bindBookPick();
     const q = $('#q');
     let timer = null;
     q.addEventListener('input', () => {
@@ -851,12 +1327,12 @@
     $('#toggleSide').onclick = () => {
       document.querySelector('.shell').classList.toggle('no-side');
       $('#toggleSide').classList.toggle('on', document.querySelector('.shell').classList.contains('no-side'));
-      setTimeout(() => { if (S.doc) renderPage(S.pdfPage, { anchor: S.cur ? S.hlText : '' }); }, 260);
+      setTimeout(() => { if (S.doc) renderPage(S.pdfPage, { anchor: S.cur ? S.hlText : '', fallback: S.anchorText }); }, 260);
     };
     $('#togglePanel').onclick = () => {
       document.querySelector('.shell').classList.toggle('no-panel');
       $('#togglePanel').classList.toggle('on', document.querySelector('.shell').classList.contains('no-panel'));
-      setTimeout(() => { if (S.doc) renderPage(S.pdfPage, { anchor: S.cur ? S.hlText : '' }); }, 260);
+      setTimeout(() => { if (S.doc) renderPage(S.pdfPage, { anchor: S.cur ? S.hlText : '', fallback: S.anchorText }); }, 260);
     };
     $('#fitPage').onclick = () => setFit('page');
     $('#fitWidth').onclick = () => setFit('width');
@@ -873,6 +1349,7 @@
         e.preventDefault(); q.focus(); q.select(); return;
       }
       if (inField) return;
+      if (bookPick.open) return;        // 切换菜单开着时不响应翻页/缩放快捷键
       if (e.key === 'ArrowLeft') renderPage(S.pdfPage - 1);
       if (e.key === 'ArrowRight') renderPage(S.pdfPage + 1);
       if (e.key === '+' || e.key === '=') $('#zoomIn').click();
@@ -887,7 +1364,7 @@
       clearTimeout(rt);
       rt = setTimeout(() => {
         if (!S.doc || S.rendering) return;
-        renderPage(S.pdfPage, { anchor: S.cur ? S.hlText : '' });
+        renderPage(S.pdfPage, { anchor: S.cur ? S.hlText : '', fallback: S.anchorText });
       }, 160);
     });
 

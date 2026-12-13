@@ -17,8 +17,9 @@
   var cleanDef = function (s) {
     return String(s == null ? '' : s)
       .replace(/[\u2460-\u2473]/g, '')
-      .replace(/\uff08[A-Za-z\s.\-]{2,}\uff09/g, '')
-      .replace(/\([A-Za-z\s.\-]{2,}\)/g, '')
+      // 英文注释既可能是半角也可能是数学书的全角拉丁（ｅｌｅｍｅｎｔ）
+      .replace(/\uff08[A-Za-z\uFF21-\uFF3A\uFF41-\uFF5A\s.\-]{2,}\uff09/g, '')
+      .replace(/\([A-Za-z\uFF21-\uFF3A\uFF41-\uFF5A\s.\-]{2,}\)/g, '')
       .replace(/\s{2,}/g, ' ')
       .trim();
   };
@@ -45,29 +46,184 @@
     view.innerHTML = VIEW_HTML;
     bindUI();
 
-    return fetch('/api/kb', { cache: 'no-store' })
+    var want = '';
+    try {
+      want = new URLSearchParams(location.search).get('book') ||
+        localStorage.getItem('tf-kb-book') || '';
+    } catch (e) { want = ''; }
+
+    return fetch('/api/kb' + (want ? '?book=' + encodeURIComponent(want) : ''),
+      { cache: 'no-store' })
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       })
       .then(function (d) {
         if (d.error) throw new Error(d.error);
-        S.data = d;
-        indexData();
-        buildTree();
-        $('#kbBookName').textContent = (d.book && d.book.title) || '';
-        $('#kbBookName').title = (d.book && d.book.title) || '';
+        applyData(d);
         $('#kbTotal').textContent = d.pageCount || '—';
         loadDoc();
       })
       .catch(function (e) {
         showHint('知识库读取失败：' + esc(e.message) +
-          '<br><span style="color:var(--ink3);font-size:12px">请先运行 textbooks/知识索引/工具/build_knowledge.py 生成 knowledge.json</span>');
+          '<br><span style="color:var(--ink3);font-size:12px">请先运行 textbooks/知识索引/工具/build_knowledge.py 生成知识库</span>');
+      });
+  }
+
+  /* 把一份课本数据挂上去：重建索引、目录与课本选择器 */
+  function applyData(d) {
+    S.data = d;
+    indexData();
+    buildTree();
+    fillBookSel(d);
+  }
+
+  /* ---------------- 课本切换器（自绘下拉，不用原生 select） ----------------
+   * 原生下拉的样式和动画都受浏览器管制，跟工具条的质感对不上；
+   * 这里全部自绘：按钮 + 浮层菜单 + 完整键盘操作。 */
+  var bookPick = { open: false, hover: 0, ids: [] };
+
+  function fillBookSel(d) {
+    var pick = $('#kbBookPick');
+    if (!pick) return;
+    var books = d.books || [];
+    bookPick.ids = books.map(function (b) { return b.id; });
+    var curI = -1;
+    books.forEach(function (b, i) { if (b.id === d.bookId) curI = i; });
+
+    var btn = $('#kbBookBtn');
+    var cur = books[curI] || books[0];
+    $('#kbBookName').textContent = cur ? (cur.label || cur.title || cur.id) : '未找到课本';
+    btn.title = cur ? (cur.title || cur.label || '') : '';
+    btn.disabled = books.length < 2;      // 单本书不弹菜单，按钮变纯展示
+    setBookOpen(false);
+
+    var menu = $('#kbBookMenu');
+    var html = '';
+    books.forEach(function (b, i) {
+      var on = i === curI;
+      // 学科徽标：取学科首字（物/数），没有学科信息就退回课本名首字
+      var subj = String(b.subject || b.label || b.title || b.id || '书');
+      var meta = [];
+      if (b.points) meta.push(b.points + ' 个知识点');
+      if (b.pages) meta.push(b.pages + ' 页');
+      html += '<button class="kb-bookopt' + (on ? ' on' : '') + '" type="button" role="option"' +
+        ' aria-selected="' + (on ? 'true' : 'false') + '" data-i="' + i + '" title="' +
+        esc(b.title || b.label || '') + '">' +
+        '<span class="kb-bico" data-s="' + esc(subj) + '">' + esc(subj.charAt(0)) + '</span>' +
+        '<span class="kb-bmeta"><b>' + esc(b.label || b.title || b.id) + '</b>' +
+        (meta.length ? '<i>' + esc(meta.join(' · ')) + '</i>' : '') + '</span>' +
+        '<svg class="tick" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
+        '</button>';
+    });
+    menu.innerHTML = html;
+  }
+
+  function setBookOpen(v) {
+    var pick = $('#kbBookPick');
+    var btn = $('#kbBookBtn');
+    var menu = $('#kbBookMenu');
+    if (!pick || !btn || !menu) return;
+    if (btn.disabled) v = false;
+    bookPick.open = v;
+    pick.classList.toggle('open', v);
+    menu.classList.toggle('on', v);          // 菜单本身的显隐由 .on 控制
+    btn.setAttribute('aria-expanded', v ? 'true' : 'false');
+    if (v) {
+      // 打开时把光标停在当前课本上
+      var curI = -1, books = (S.data && S.data.books) || [];
+      books.forEach(function (b, i) { if (b.id === S.data.bookId) curI = i; });
+      bookPick.hover = Math.max(0, curI);
+      syncBookHover();
+    }
+  }
+
+  function syncBookHover() {
+    var opts = document.querySelectorAll('#kbBookMenu .kb-bookopt');
+    for (var i = 0; i < opts.length; i++) {
+      opts[i].classList.toggle('hover', i === bookPick.hover);
+    }
+    if (opts[bookPick.hover]) opts[bookPick.hover].scrollIntoView({ block: 'nearest' });
+  }
+
+  function bindBookPick() {
+    var pick = $('#kbBookPick');
+    if (!pick) return;
+    var btn = $('#kbBookBtn');
+    var menu = $('#kbBookMenu');
+
+    btn.addEventListener('click', function () { setBookOpen(!bookPick.open); });
+    menu.addEventListener('click', function (e) {
+      var b = e.target.closest('.kb-bookopt');
+      if (!b) return;
+      pickBook(+b.getAttribute('data-i'));
+    });
+    // 点到组件外：收起
+    document.addEventListener('click', function (e) {
+      if (bookPick.open && !e.target.closest('#kbBookPick')) setBookOpen(false);
+    });
+    // 键盘：↑↓ 移动、Enter/空格 选书、Esc/Home/End 与原生列表框一致
+    pick.addEventListener('keydown', function (e) {
+      var n = bookPick.ids.length;
+      if (!n) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!bookPick.open) { setBookOpen(true); return; }
+        var step = e.key === 'ArrowDown' ? 1 : -1;
+        bookPick.hover = (bookPick.hover + step + n) % n;
+        syncBookHover();
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        if (bookPick.open) { e.preventDefault(); pickBook(bookPick.hover); }
+      } else if (e.key === 'Escape') {
+        if (bookPick.open) { e.preventDefault(); setBookOpen(false); }
+      } else if (e.key === 'Home') {
+        if (bookPick.open) { e.preventDefault(); bookPick.hover = 0; syncBookHover(); }
+      } else if (e.key === 'End') {
+        if (bookPick.open) { e.preventDefault(); bookPick.hover = n - 1; syncBookHover(); }
+      }
+    });
+  }
+
+  function pickBook(i) {
+    var id = bookPick.ids[i];
+    setBookOpen(false);
+    if (id && S.data && S.data.bookId !== id) switchBook(id);
+  }
+
+  /* 切换课本：清掉旧书的渲染状态与索引，重新拉数据与 PDF */
+  function switchBook(id) {
+    if (!id || (S.data && S.data.bookId === id)) return;
+    fetch('/api/kb?book=' + encodeURIComponent(id), { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (d) {
+        if (d.error) throw new Error(d.error);
+        try { localStorage.setItem('tf-kb-book', id); } catch (e) {}
+        if (S.doc) { try { S.doc.destroy(); } catch (e) {} S.doc = null; }
+        S.docLoading = false;
+        S.page = null; S.pageTotal = 0; S.pdfPage = 1;
+        S.base = null; S.shown = false;
+        S.cur = null; S.hlText = ''; S.anchorText = '';
+        S.pendingPoint = null; S.pendingPage = null;
+        var hl = $('#kbHl'); if (hl) hl.innerHTML = '';
+        hideTip(); hideResults();
+        applyData(d);
+        $('#kbTotal').textContent = d.pageCount || '—';
+        $('#kbBookPage').textContent = '课本 —';
+        loadDoc();
+      })
+      .catch(function (e) {
+        showHint('课本切换失败：' + esc(e.message));
       });
   }
 
   function indexData() {
     var d = S.data;
+    secById = {};
+    ptById = {};
+    ptsByPage = {};
     (d.chapters || []).forEach(function (c) {
       (c.sections || []).forEach(function (s) { secById[s.id] = s; });
     });
@@ -152,7 +308,7 @@
     S.docLoading = true;
     var url = (S.data && S.data.pdfUrl) || '';
     if (!url) {
-      showHint('没有找到电子课本 PDF。<br><span style="color:var(--ink3);font-size:12px">把课本 PDF 放到项目的 textbooks/ 目录下即可。</span>');
+      showHint('没有找到这本课本的 PDF。<br><span style="color:var(--ink3);font-size:12px">把 PDF 放到 textbooks/知识索引/books/ 或 textbooks/ 目录下即可。</span>');
       return;
     }
     loadPdfJs().then(function () {
@@ -418,7 +574,7 @@
     S.anchorText = p.anchor || '';
     renderPanel(p);
     markActive(p.id);
-    if (S.hlText) highlight(S.hlText, { scroll: false, fallback: S.anchorText });
+    if (S.hlText) highlight(S.hlText, { scroll: true, fallback: S.anchorText });
   }
 
   function pageRow(pdf) {
@@ -427,127 +583,369 @@
     return null;
   }
 
-  /* ---------------- 高亮：按字符比例切分文本项 ----------------
-   * PDF 文本层的 item 往往是一整段连续文字，若目标句子从 item 中间开始，
-   * 直接把整个 item 涂色就会"多染"前面的字。这里按字符在 item 内的比例
-   * 切出精确区间，公式上下标也不会再碎成一堆小方块。
-   *
-   * 另外 PDF 文本层和抽取出的原文并不总是一致：脚注标记「①（masspoint）」
-   * 可能被排到别处、标点也可能是全/半角。所以先精确匹配，失败再做一次
-   * 有跳跃预算的逐字对齐，避免"整句找不到 → 干脆不高亮"。 */
+  /* ---------------- 高亮：精确到字 ----------------
+   * 旧版“黄带位置不准”的三个根子，这里逐个解决：
+   * 1) 匹配层：PDF 文本层与抽取原文的字形并不总一致（全角/半角数字、
+   *    私用区装饰字形、脚注错位），数学书尤其严重；命中率一低就退化成
+   *    “一回退吞三段”的兜底大块。两侧先做「折叠」归一（全角→半角、
+   *    剔除 PUA 装饰字形）再匹配；仍不中就做带双向跳跃预算的逐字对齐。
+   * 2) 横向：item 内字符宽度并非均分（中文里夹的数字、斜体字母只有
+   *    半宽），按字符数均分会越切越歪。改用 canvas 度量每字真实宽度，
+   *    等比映射到 item.width 上，起止位置就是真实字形位置。
+   * 3) 纵向：旧版一律取「基线−字高 到 基线」。物理书的常规字体墨迹在
+   *    [−0.85h, +0.06h]，数学书的子集字体 ascent 只有 0.709、descent
+   *    0.241，墨迹整体下移，黄带普遍偏高小半个字高。改用 PDF.js 给出
+   *    的该字体真实 ascent/descent 定带，两本书都能贴合。 */
+
+  var SPACE_RE = /[\s\u00a0\u2000-\u200b]/;
+  /* 全角→半角折叠表：只折宽度会变的常用字符，严格一对一，索引才能回溯 */
+  var FW_SYM = { '（': '(', '）': ')', '＋': '+', '－': '-',
+                 '＝': '=', '＜': '<', '＞': '>', '．': '.', '｜': '|' };
+  /* 数学书斜体拉丁字母在 PDF 文本层里是 CJK 区的生僻字（犪=a、狀=n、槡=√）。
+     映射严格一对一，target 与文本层同规则折叠，高亮下标仍可回溯。 */
+  var MATH_GLYPH = {
+    '狓': 'x', '狔': 'y', '狕': 'z', '犪': 'a', '犫': 'b', '犮': 'c', '犱': 'd',
+    '犲': 'e', '犳': 'f', '犵': 'g', '犺': 'h', '犻': 'i', '犼': 'j', '犽': 'k',
+    '犾': 'l', '犿': 'm', '狀': 'n', '狅': 'o', '狆': 'p', '狇': 'q', '狉': 'r',
+    '狊': 's', '狋': 't', '狌': 'u', '狏': 'v', '狑': 'w', '犃': 'A', '犅': 'B',
+    '犆': 'C', '犇': 'D', '犈': 'E', '犉': 'F', '犌': 'G', '犎': 'H', '犐': 'I',
+    '犑': 'J', '犓': 'K', '犔': 'L', '犕': 'M', '犖': 'N', '犗': 'O', '犘': 'P',
+    '犙': 'Q', '犚': 'R', '犛': 'S', '犜': 'T', '犝': 'U', '犞': 'V', '犠': 'W',
+    '犡': 'X', '犢': 'Y', '犣': 'Z', '槡': '√'
+  };
+
+  function foldChar(ch) {
+    var c = ch.charCodeAt(0);
+    if (c >= 0xE000 && c <= 0xF8FF) return null;    // 私用区装饰字形：文本层剔除
+    if ((c >= 0xFF10 && c <= 0xFF19) || (c >= 0xFF21 && c <= 0xFF3A) ||
+        (c >= 0xFF41 && c <= 0xFF5A)) {
+      return String.fromCharCode(c - 0xFEE0);       // 全角数字/字母 → 半角
+    }
+    if (MATH_GLYPH[ch]) return MATH_GLYPH[ch];      // 数学斜体字形 → 普通字母
+    return FW_SYM[ch] || ch;
+  }
+
+  /* 匹配用归一：去空白 + 折叠（两侧同规则，含 PUA 剔除）。
+     数学页文本层里夹着 C0/C1 控制符与零宽字符，必须一起丢掉，
+     否则 exact 必然失败、只能退化成模糊高亮。 */
+  function normFor(s) {
+    s = String(s == null ? '' : s);
+    var out = '';
+    for (var i = 0; i < s.length; i++) {
+      var ch = s.charAt(i), c = ch.charCodeAt(0);
+      if (SPACE_RE.test(ch)) continue;
+      if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0xfeff ||
+          (c >= 0x200b && c <= 0x200f)) continue;
+      var f = foldChar(ch);
+      if (f === null) continue;
+      out += f;
+    }
+    return out;
+  }
+
+  /* 文本层索引：text 是归一串；toks 记录每个归一字来自哪个 item、以及
+   * 它在 item 干净子串 sub（保留原字形，只去空白与 PUA）里的下标 */
+  function buildLayer(tc) {
+    var text = '', toks = [], items = [];
+    tc.items.forEach(function (it, idx) {
+      if (!it.str || !it.transform) { items.push(null); return; }
+      var sub = '', map = [];
+      for (var k = 0; k < it.str.length; k++) {
+        var ch = it.str.charAt(k);
+        if (SPACE_RE.test(ch)) { map.push(-1); continue; }
+        var f = foldChar(ch);
+        if (f === null) { map.push(-1); continue; }
+        map.push(sub.length);
+        sub += ch;
+        toks.push({ i: idx, s: text.length, m: sub.length - 1 });
+        text += f;
+      }
+      items.push({ it: it, sub: sub, map: map });
+    });
+    return { text: text, toks: toks, items: items };
+  }
+
+  /* 双向模糊对齐：文本层多出的字（脚注/别处理）跳层，目标多出的字跳目标，
+   * 各有预算；两侧都花光才认输 */
+  function alignFrom(full, target, start, headLen) {
+    var budgetF = Math.min(14, Math.max(4, Math.round(target.length * 0.18)));
+    var budgetT = Math.min(10, Math.max(3, Math.round(target.length * 0.12)));
+    var p = start + headLen, t = headLen, sf = 0, st = 0;
+    while (t < target.length && p < full.length) {
+      if (full.charAt(p) === target.charAt(t)) { p++; t++; continue; }
+      if (sf < budgetF && full.charAt(p + 1) === target.charAt(t)) { sf++; p++; continue; }
+      if (st < budgetT && full.charAt(p) === target.charAt(t + 1)) { st++; t++; continue; }
+      if (sf < budgetF) { sf++; p++; continue; }
+      if (st < budgetT) { st++; t++; continue; }
+      break;
+    }
+    if (t >= target.length * 0.92) return { start: start, end: p };
+    return null;
+  }
+
+  /* 定位：精确 indexOf 优先；失败按多档头长做模糊对齐，层内每个出现处都试 */
   function locate(full, target) {
     var i = full.indexOf(target);
-    if (i >= 0) return { start: i, end: i + target.length };
+    if (i >= 0) return { start: i, end: i + target.length, exact: true };
     if (target.length < 6) return null;
-
-    var heads = [12, 8, 6, 4];
+    var heads = [18, 12, 8, 6, 4];
     for (var h = 0; h < heads.length; h++) {
       var head = target.slice(0, heads[h]);
-      var start = full.indexOf(head);
-      if (start < 0) continue;
-
-      var p = start + head.length, t = head.length, skip = 0;
-      var budget = Math.max(6, Math.min(40, Math.round(target.length * 0.25)));
-      while (t < target.length && p < full.length) {
-        if (full[p] === target[t]) { p++; t++; continue; }
-        if (++skip > budget) break;
-        p++;                                  // 页面上多出的字（脚注、英文、多余标点）跳过
+      var from = 0, at;
+      while ((at = full.indexOf(head, from)) >= 0) {
+        var span = alignFrom(full, target, at, heads[h]);
+        if (span) return span;
+        from = at + 1;
       }
-      if (t >= target.length * 0.92) return { start: start, end: p };
     }
     return null;
   }
 
-  /* 兜底：用锚点定位后向两侧扩到整句。
-   * 公式排版会把「x＝a1/a2·x1」拆成散字，整句在文本层里对不上，
-   * 但有锚点就一定能定位到句子附近，扩到句号即可保证"至少标对地方"。 */
-  function sentenceSpan(full, at, anchorLen, wantLen) {
-    var start = at;
-    var minStart = Math.max(0, at - 120);
-    while (start > minStart && '。！？；'.indexOf(full.charAt(start - 1)) < 0) start--;
-    var end = at + anchorLen;
-    var stop = Math.min(full.length, end + Math.max(24, wantLen));
-    end = stop;
-    var maxEnd = Math.min(full.length, stop + 200);
-    while (end < maxEnd && '。！？'.indexOf(full.charAt(end - 1)) < 0) end++;
+  /* 句末判定：全角句读直接算；折叠出的 '.' 若夹在数字/字母之间按小数点跳过 */
+  function isTerm(full, k) {
+    var ch = full.charAt(k);
+    if ('。！？；'.indexOf(ch) >= 0) return true;
+    if (ch === '.') {
+      var d = /[0-9A-Za-z]/;
+      var prev = k > 0 ? full.charAt(k - 1) : '';
+      var next = k + 1 < full.length ? full.charAt(k + 1) : '';
+      return !(d.test(prev) && d.test(next));
+    }
+    return false;
+  }
+
+  /* 锚点兜底句：向两侧扩到句子边界。旧版一回退能吞掉三段文字，这里收紧到一句 */
+  function sentenceAt(full, at, len, wantLen) {
+    var start = at, minStart = Math.max(0, at - 48);
+    while (start > minStart && !isTerm(full, start - 1)) start--;
+    var end = Math.min(full.length, at + Math.max(len, 1));
+    var cap = Math.min(48, Math.round((wantLen || 24) * 0.8));
+    if ((wantLen || 0) > 80) cap = Math.min(cap, 32);
+    var maxEnd = Math.min(full.length, end + Math.max(cap, 12));
+    while (end < maxEnd && !isTerm(full, end - 1)) end++;
     return { start: start, end: end };
+  }
+
+  /* canvas 度量器：惰性建一个，同页多次切片共用，只需量出横向占比 */
+  var mctx = null;
+  function measureCtx() {
+    if (!mctx) mctx = document.createElement('canvas').getContext('2d');
+    return mctx;
+  }
+
+  /* 满宽字符判定：CJK、全角形式、CJK 标点等（原字判定，不看折叠结果） */
+  function isFullW(c) {
+    return (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) ||
+           (c >= 0xFF01 && c <= 0xFF60) || (c >= 0x3000 && c <= 0x303F) ||
+           (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0x2018 && c <= 0x201D);
+  }
+
+  /* 逐字体标定「视觉字号 / 文本矩阵字高」比例：
+   * 取该字体下满宽串的步进宽 ÷ 字高，页面内取中位，稳；
+   * 没有满宽串的字体退回页面级中位（常规教材是 1，数学书约 0.5）。 */
+  function calFontRatio(tc, scale) {
+    var byFont = {}, ratios = [];
+    tc.items.forEach(function (it) {
+      if (!it.str || !it.transform || it.width <= 0) return;
+      var clean = '', full = true;
+      for (var k = 0; k < it.str.length; k++) {
+        var ch = it.str.charAt(k);
+        if (SPACE_RE.test(ch)) { full = false; break; }   // 标定样本要求无空白
+        var c = ch.charCodeAt(0);
+        if (!isFullW(c)) { full = false; break; }
+        clean += ch;
+      }
+      if (!full || clean.length < 2) return;
+      var t = pdfjsLib.Util.transform([scale, 0, 0, -scale, 0, 0], it.transform);
+      var h = Math.hypot(t[2], t[3]);
+      if (!h) return;
+      var per = it.width * scale / clean.length;         // 满宽步进 = 视觉字号
+      var r = per / h;
+      if (!(r > 0.2 && r < 1.6)) return;                  // 明显异常的样本丢弃
+      (byFont[it.fontName] = byFont[it.fontName] || []).push(r);
+    });
+    var med = function (arr) {
+      arr = arr.slice().sort(function (a, b) { return a - b; });
+      return arr.length ? arr[arr.length >> 1] : 1;
+    };
+    Object.keys(byFont).forEach(function (f) {
+      // 单样本字体的中位不可信（公式字体常只有一个 item），退回页面级比例
+      if (byFont[f].length >= 2) ratios.push(med(byFont[f]));
+    });
+    var pageK = med(ratios);
+    // 正文视觉字高：全角样本（长度≥3）的中位，用来钳制公式字体的色带高度
+    var bodyH = med(tc.items.filter(function (it) {
+      return it.str && it.transform && it.str.length >= 3;
+    }).map(function (it) {
+      var t = pdfjsLib.Util.transform([scale, 0, 0, -scale, 0, 0], it.transform);
+      return Math.hypot(t[2], t[3]);
+    }).filter(function (h) { return h > 0; }));
+    return {
+      bodyH: bodyH || 0,
+      ratio: function (fontName) {
+        return (byFont[fontName] && byFont[fontName].length >= 2 &&
+                med(byFont[fontName])) || pageK;
+      }
+    };
+  }
+
+  /* 锚点可能在页内出现多次：优先选「上下文带定义提示词」的那一处，
+     避免把高亮标到目录、页眉或随口一提的位置。 */
+  function bestAnchorAt(full, fb, wantLen) {
+    if (!fb) return -1;
+    var cues = /一般地|如果|设|对于|叫做|称为|规定|定义|性质|公式|定理|这就是说/;
+    var ats = [], from = 0, at;
+    while ((at = full.indexOf(fb, from)) >= 0) {
+      ats.push(at);
+      from = at + 1;
+      if (ats.length >= 8) break;
+    }
+    if (!ats.length) return -1;
+    var best = ats[0], bestScore = -1e9;
+    for (var i = 0; i < ats.length; i++) {
+      var a = ats[i];
+      var win = full.slice(Math.max(0, a - 60), a + fb.length + 80);
+      var s = cues.test(win) ? 4 : 0;
+      if (wantLen) {
+        // 跨度越接近目标句子长度越可信（±60 归一）
+        var est = fb.length + Math.min(48, Math.round(wantLen * 0.8));
+        s -= Math.min(2, Math.abs(est - wantLen) / 60);
+      }
+      s -= i * 0.05;   // 同分时靠前的优先
+      if (s > bestScore) { bestScore = s; best = a; }
+    }
+    return best;
   }
 
   function highlight(text, o) {
     o = o || {};
-    var target = norm(text);
-    if (!target || !S.page) return false;
+    if (!S.page || !S.viewport) return false;
     // 原文里带脚注「①（masspoint）」时，PDF 文本层往往把它排到别处，
     // 因此再准备一份去掉脚注/英文注释的匹配串，两个都试。
-    var alt = norm(cleanDef(text));
-    var fallback = norm(o.fallback || '');
+    var target = normFor(text);
+    var alt = normFor(cleanDef(text));
 
     return S.page.getTextContent().then(function (tc) {
-      var items = [], full = '';
-      tc.items.forEach(function (it) {
-        var s = norm(it.str);
-        if (!s) return;
-        items.push({ it: it, start: full.length, len: s.length });
-        full += s;
-      });
-
-      var span = locate(full, target) ||
-        (alt && alt !== target ? locate(full, alt) : null);
-      if (!span && fallback) {
-        var at = full.indexOf(fallback);
-        if (at >= 0) span = sentenceSpan(full, at, fallback.length, target.length);
+      var ly = buildLayer(tc);
+      var span = null, mode = 'none';
+      if (target && (span = locate(ly.text, target))) mode = span.exact ? 'exact' : 'fuzzy';
+      if (!span && alt && alt !== target && (span = locate(ly.text, alt))) {
+        mode = span.exact ? 'exact' : 'fuzzy';
       }
+      if (!span) {
+        // 仍不中：用锚点兜底，只在真正有上下文的出现处扩成一句
+        var fb = normFor(o.fallback || '');
+        var at = fb.length >= 6 ? bestAnchorAt(ly.text, fb, target.length) : -1;
+        if (at < 0 && fb && fb.length >= 6) {
+          var fz = locate(ly.text, fb);
+          at = fz ? fz.start : -1;
+        }
+        if (at >= 0) { span = sentenceAt(ly.text, at, fb.length, target.length); mode = 'anchor'; }
+      }
+      S.hlInfo = { mode: mode, hit: span ? (Math.min(span.end, ly.text.length) - span.start) : 0,
+                   target: target.length };
       if (!span) return false;
-      var idx = span.start, end = Math.min(span.end, full.length);
-
+      var idx = span.start, end = Math.min(span.end, ly.text.length);
       var vp = S.viewport;
-      // 极早期（页面还没渲染出第一帧）或换页途中调用时 vp 可能为空，
-      // 这时宁可这次不涂色，也不要抛异常打断后续渲染
-      if (!vp) return false;
+
+      // 归一字区间 → 每个 item 被覆盖的 sub（干净原字串）下标区间
+      var byItem = {};
+      for (var ti = 0; ti < ly.toks.length; ti++) {
+        var tok = ly.toks[ti];
+        if (tok.s < idx || tok.s >= end) continue;
+        var rec = byItem[tok.i];
+        if (!rec) {
+          byItem[tok.i] = { a: tok.m, b: tok.m + 1 };
+        } else {
+          if (tok.m < rec.a) rec.a = tok.m;
+          if (tok.m + 1 > rec.b) rec.b = tok.m + 1;
+        }
+      }
+
+      /* 纵向标尺标定：视觉字号 v ≈ 满宽字符的步进宽。
+       * 数学书的子集字体 FontMatrix 把字形轮廓缩了一半，文本矩阵的 h
+       * 有“水分”（33.7px 的矩阵只画出 ~17px 的字），但步进宽不受影响；
+       * 物理书的常规字体 v == h。逐字体测一次比例，两种教材都贴得住。 */
+      var fontRatio = calFontRatio(tc, vp.scale);
+
+      var m = measureCtx();
       var rects = [];
-      items.forEach(function (m) {
-        if (!m.it || !m.it.transform) return;
-        var a = Math.max(idx, m.start);
-        var b = Math.min(end, m.start + m.len);
-        if (b <= a) return;
-        var t = pdfjsLib.Util.transform(vp.transform, m.it.transform);
+      Object.keys(byItem).forEach(function (key) {
+        var ent = ly.items[key];
+        if (!ent || !ent.it.transform) return;
+        var it = ent.it;
+        var t = pdfjsLib.Util.transform(vp.transform, it.transform);
         var h = Math.hypot(t[2], t[3]);
-        var W = m.it.width * vp.scale;
+        var W = it.width * vp.scale;
         if (!W || !h) return;
-        var f0 = (a - m.start) / m.len;
-        var f1 = (b - m.start) / m.len;
+        var rec = byItem[key];
+        // 横向：canvas 量出子串真实宽度占比，再映射到 item.width 上
+        m.font = Math.max(1, Math.round(h)) + 'px sans-serif';
+        var total = m.measureText(ent.sub).width;
+        var f0, f1;
+        if (!total) {                                   // 度量失败退化为均匀切分
+          f0 = rec.a / Math.max(1, ent.sub.length);
+          f1 = rec.b / Math.max(1, ent.sub.length);
+        } else {
+          f0 = m.measureText(ent.sub.slice(0, rec.a)).width / total;
+          f1 = m.measureText(ent.sub.slice(0, rec.b)).width / total;
+        }
+        // 纵向：CJK 墨迹大致占 [基线−0.82v, 基线+0.10v]，v 为标定出的视觉字号
+        var v = fontRatio.ratio(it.fontName) * h;
+        if (fontRatio.bodyH) {
+          v = Math.max(fontRatio.bodyH * 0.75,
+                       Math.min(fontRatio.bodyH * 1.35, v));
+        }
         rects.push({
           left: t[4] + f0 * W,
-          top: t[5] - h,
+          top: t[5] - 0.82 * v - 1,
           width: Math.max(1.5, (f1 - f0) * W),
-          height: h
+          height: 0.92 * v + 2
         });
       });
       if (!rects.length) return false;
 
-      // 同一行（纵向有重叠）且水平相邻的片段合并为一条，避免一行被切成多段
+      /* 两阶段合并，避免一行被拆成几条互相重叠的带（半透明叠色会出接缝）：
+       * ① 先按纵向重叠聚类成“行”——公式的上下标、括号里的英文注释基线
+       *    常与正文差 2~5px，直接按 top 排序会在行中间断链；
+       * ② 行内按 x 合并，段间空隙小于 1.9 倍行高就视作同一段。 */
       rects.sort(function (x, y) { return x.top - y.top || x.left - y.left; });
-      var lines = [];
+      var rows = [];
       rects.forEach(function (r) {
-        for (var i = 0; i < lines.length; i++) {
-          var l = lines[i];
-          var overlapY = r.top < l.bottom - 2 && l.top < r.top + r.height - 2;
-          var nearX = r.left - l.right < Math.max(3, l.bottom - l.top) * 0.9 &&
-                      l.left - (r.left + r.width) < Math.max(3, l.bottom - l.top) * 0.9;
-          if (overlapY && nearX) {
-            l.left = Math.min(l.left, r.left);
-            l.right = Math.max(l.right, r.left + r.width);
-            l.top = Math.min(l.top, r.top);
-            l.bottom = Math.max(l.bottom, r.top + r.height);
+        for (var i = 0; i < rows.length; i++) {
+          var o = rows[i];
+          var ov = Math.min(r.top + r.height, o.bottom) - Math.max(r.top, o.top);
+          if (ov > Math.min(r.height, o.bottom - o.top) * 0.42) {
+            o.top = Math.min(o.top, r.top);
+            o.bottom = Math.max(o.bottom, r.top + r.height);
+            o.rs.push(r);
             return;
           }
         }
-        lines.push({ left: r.left, right: r.left + r.width, top: r.top, bottom: r.top + r.height });
+        rows.push({ top: r.top, bottom: r.top + r.height, rs: [r] });
       });
+      var lines = [];
+      rows.forEach(function (row) {
+        var rs = row.rs.slice().sort(function (a, b) { return a.left - b.left; });
+        var tol = Math.max(6, (row.bottom - row.top) * 1.9);
+        var seg = null;
+        rs.forEach(function (r) {
+          if (seg && r.left - seg.right <= tol) {
+            seg.right = Math.max(seg.right, r.left + r.width);
+            seg.top = Math.min(seg.top, r.top);
+            seg.bottom = Math.max(seg.bottom, r.top + r.height);
+          } else {
+            if (seg) lines.push(seg);
+            seg = { left: r.left, right: r.left + r.width, top: r.top, bottom: r.top + r.height };
+          }
+        });
+        if (seg) lines.push(seg);
+      });
+      lines.sort(function (a, b) { return a.top - b.top || a.left - b.left; });
 
       var layer = $('#kbHl');
       layer.innerHTML = '';
-      var firstTop = null;
+      var minTop = null, maxBottom = null;
       lines.forEach(function (l, i) {
         var d = document.createElement('div');
         d.className = 'kb-hl';
@@ -557,13 +955,19 @@
         d.style.height = (l.bottom - l.top + 2) + 'px';
         d.style.animationDelay = Math.min(i * 45, 360) + 'ms';
         layer.appendChild(d);
-        if (firstTop === null || l.top < firstTop) firstTop = l.top;
+        if (minTop === null || l.top < minTop) minTop = l.top;
+        if (maxBottom === null || l.bottom > maxBottom) maxBottom = l.bottom;
       });
 
       var wrap = $('#kbWrap');
-      if (o.scroll !== false && firstTop !== null) {
-        if (firstTop < wrap.scrollTop + 20 || firstTop > wrap.scrollTop + wrap.clientHeight - 70) {
-          wrap.scrollTo({ top: Math.max(0, firstTop - 90), behavior: 'smooth' });
+      if (o.scroll !== false && minTop !== null) {
+        // 用高亮包围盒判断：长句/公式块不能只把顶部滚进视口
+        var vh = wrap.clientHeight;
+        if (minTop < wrap.scrollTop + 20 || maxBottom > wrap.scrollTop + vh - 24) {
+          var top = (maxBottom - minTop) > vh - 140
+            ? Math.max(0, minTop - 32)              // 高亮比视口还高：先露顶部
+            : Math.max(0, minTop - 90);
+          wrap.scrollTo({ top: top, behavior: 'smooth' });
         }
       }
       return true;
@@ -739,7 +1143,8 @@
     html += '<div class="kb-block"><div class="kb-lab">课本定位</div>' +
       '<div class="kb-loc">' + esc(p.location || '') + '<br>课本第 ' + (p.bookPage == null ? '—' : p.bookPage) +
       ' 页 · PDF 第 ' + p.pdfPage + ' 页</div>' +
-      (p.textbookText ? '<div class="kb-quote">' + esc(cleanDef(p.textbookText)) + '</div>' : '') +
+      // 展示优先用 displayText（已把字形清洗成正常字母）；高亮匹配仍走 textbookText
+      (p.textbookText ? '<div class="kb-quote">' + esc(p.displayText || cleanDef(p.textbookText)) + '</div>' : '') +
       '</div>';
 
     if (p.exam) {
@@ -1041,7 +1446,8 @@
   function tipHTML(p) {
     var sec = secById[p.section] || {};
     var ch = chapterOf(p);
-    var def = cleanDef(p.defText || p.quote || p.textbookText || '');
+    // defText 已清洗；缺它时优先用 displayText（数学书字形映射版），避免卡片出现犪/槡 等字形
+    var def = cleanDef(p.defText || p.displayText || p.quote || p.textbookText || '');
     var short = def.length > 104 ? def.slice(0, 104) + '…' : def;
     var formula = String(p.formula || '').split('\n')[0];
     return '<div class="kb-tip-head"><b>' + esc(p.title) + '</b>' +
@@ -1174,6 +1580,7 @@
   function bindUI() {
     bindPanZoom();
     bindTip();
+    bindBookPick();
     syncPaneButtons();
 
     // 本页知识点条 / 面板里的知识点按钮：内容会随翻页重绘，用事件委托
@@ -1253,6 +1660,7 @@
         return;
       }
       if (inField) return;
+      if (bookPick.open) return;        // 切换菜单开着时不响应翻页/缩放快捷键
       if (e.key === 'ArrowLeft') renderPage(S.pdfPage - 1);
       else if (e.key === 'ArrowRight') renderPage(S.pdfPage + 1);
       else if (e.key === '+' || e.key === '=') zoomCenter(1.25);
@@ -1279,7 +1687,14 @@
         '<kbd>Ctrl K</kbd>' +
         '<div class="kb-results" id="kbResults"></div>' +
       '</div>' +
-      '<span class="kb-bookname" id="kbBookName">加载中…</span>' +
+      '<div class="kb-bookpick" id="kbBookPick">' +
+        '<button class="kb-bookbtn" id="kbBookBtn" type="button" title="切换课本" aria-haspopup="listbox" aria-expanded="false">' +
+          '<svg class="bk" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>' +
+          '<span class="kb-bookname" id="kbBookName">加载中…</span>' +
+          '<svg class="chev" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>' +
+        '</button>' +
+        '<div class="kb-bookmenu" id="kbBookMenu" role="listbox" aria-label="选择课本"></div>' +
+      '</div>' +
       '<span class="kb-spacer"></span>' +
       '<button class="kb-btn" id="kbPrev" title="上一页（←）">‹</button>' +
       '<input class="kb-pgin" id="kbPage" value="1" inputmode="numeric">' +

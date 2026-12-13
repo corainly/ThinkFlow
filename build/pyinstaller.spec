@@ -4,9 +4,12 @@ import os
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 
+# 教材 PDF 一并在包内：课本页（物理 107 点 / 数学 130 点）开箱即用，
+# 不依赖首次启动联网下载。KaTeX（web/vendor/katex）随 web/ 一起打包，
+# 公式渲染在离线机器上也能工作。
 datas = [
     (os.path.join(ROOT, "web"), "web"),
-    (os.path.join(ROOT, "textbooks", "知识索引"), os.path.join("textbooks", "知识索引")),
+    (os.path.join(ROOT, "textbooks"), "textbooks"),
     (os.path.join(ROOT, "examples"), "examples"),
     (os.path.join(ROOT, "data", "mistakes.json"), "data"),
     (os.path.join(ROOT, "docs", "workflow.svg"), "docs"),
@@ -18,7 +21,7 @@ a = Analysis(
     pathex=[ROOT],
     binaries=[],
     datas=datas,
-    hiddenimports=[],
+    hiddenimports=["sympy"],   # 符号验算可选依赖；装上就一并打包，没装则自动跳过
     hookspath=[],
     runtime_hooks=[],
     excludes=["tkinter", "unittest", "pydoc", "doctest"],
