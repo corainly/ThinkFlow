@@ -167,29 +167,92 @@ def _tokens(text: str) -> set:
             if len(w) >= 2}
 
 
+def _norm_text(s) -> str:
+    """去掉 LaTeX 命令与标点空白，只留中文/字母/数字，便于跨写法比对。"""
+    s = re.sub(r"\\[A-Za-z]+", "", str(s or ""))
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", s.lower())
+
+
+def _bigrams(s) -> set:
+    """字符二元组：中文不依赖分词，能稳定比较题面相似度。"""
+    s = _norm_text(s)
+    return {s[i:i + 2] for i in range(len(s) - 1)} if len(s) >= 2 else set()
+
+
+def _sim(a, b) -> float:
+    """Jaccard 相似度：题面写法不同但同一情境时仍会有明显重合。"""
+    A, B = _bigrams(a), _bigrams(b)
+    if not A or not B:
+        return 0.0
+    return len(A & B) / float(len(A | B))
+
+
+def _topic_core(topic) -> str:
+    """考点主名：去掉括号内的补充说明（「牛顿第三定律（反作用力）」→ 牛顿第三定律）。"""
+    return _norm_text(re.split(r"[（(]", str(topic or ""))[0])
+
+
+def _kp_hits(points, item) -> int:
+    """当前考点与这条错题记录（考点/知识点）的命中数；泛词与短词不算。"""
+    cur = {_norm_text(p) for p in (points or [])}
+    cur = {p for p in cur if len(p) >= 3}
+    mine = {_topic_core(item.get("topic", ""))}
+    mine |= {_norm_text(k) for k in (item.get("key_points") or [])}
+    mine = {m for m in mine if len(m) >= 3}
+    hits = set()
+    for c in cur:
+        for m in mine:
+            if c == m or (len(c) >= 4 and len(m) >= 4 and (c in m or m in c)):
+                hits.add(c)
+                break
+    return len(hits)
+
+
 def find_similar(subject: str, question: str, key_points=None, top_k=3) -> list:
-    """相似错题检索：学科加权 + 词块重合度打分，按分数降序取前几条。"""
-    q_tokens = _tokens(question) | {str(p) for p in (key_points or []) if p}
+    """相似错题检索：只在真正同考点/同情境时才返回记录。
+
+    旧逻辑「同学科 +2 分」会把整个同学科的错题全带进来——问什么题都显示
+    「参考了错题本记录」。现在学科只作为很小的加权，必须同时满足下列之一：
+    考点命中且题面有重合、知识点命中且题面有重合、或题面本身足够相似。
+    """
+    q_norm = _norm_text(question)
     results = []
     for x in _load()["items"]:
-        score = 0.0
+        if subject and x.get("subject") and x["subject"] != subject:
+            continue
+        sim = _sim(question, x.get("question", ""))
+        core = _topic_core(x.get("topic"))
+        q_points = [_norm_text(p) for p in (key_points or [])]
+        topic_hit = bool(core) and (
+            (len(core) >= 3 and core in q_norm)
+            or any(len(core) >= 3 and core in p for p in q_points))
+        kp_hit = _kp_hits(key_points, x)
+
+        related = (sim >= 0.30
+                   or (topic_hit and sim >= 0.10)
+                   or (kp_hit >= 1 and sim >= 0.08))
+        if not related:
+            continue
+
+        # 同一道题重复收录（题面只差个别标点/措辞）的合并在排序后统一做
+
+        score = 4.0 * sim + (2.0 if topic_hit else 0.0) + 1.2 * kp_hit
         if subject and x.get("subject") == subject:
-            score += 2.0
-        x_tokens = _tokens(x.get("question", "")) | set(x.get("key_points") or [])
-        overlap = q_tokens & x_tokens
-        score += len(overlap) * 1.5
-        if x.get("topic") and x["topic"] in question:
-            score += 1.0
-        if score >= 2.0:  # 至少学科匹配 + 一点重合，或强词块重合
-            results.append({
-                "id": x["id"], "time": x.get("time", ""),
-                "subject": x.get("subject", ""), "topic": x.get("topic", ""),
-                "question": x.get("question", ""), "answer": x.get("answer", ""),
-                "reason": x.get("reason", ""),
-                "score": round(score, 1),
-            })
+            score += 0.3
+        results.append({
+            "id": x["id"], "time": x.get("time", ""),
+            "subject": x.get("subject", ""), "topic": x.get("topic", ""),
+            "question": x.get("question", ""), "answer": x.get("answer", ""),
+            "reason": x.get("reason", ""),
+            "score": round(score, 2),
+        })
     results.sort(key=lambda r: -r["score"])
-    return results[:top_k]
+    kept = []
+    for r in results:
+        if any(_sim(r["question"], k["question"]) >= 0.55 for k in kept):
+            continue
+        kept.append(r)
+    return kept[:top_k]
 
 
 def stats() -> dict:

@@ -22,17 +22,20 @@ class LLMEmptyOutput(LLMError):
     """正文为空而调用本身「成功」：思考型模型把预算全用在思维链上，
     或者中转通道吐了个空包。带上现场信息，重试时才知道该不该加预算。"""
 
-    def __init__(self, finish_reason="", reasoning_len=0, max_tokens=0):
+    def __init__(self, finish_reason="", reasoning_len=0, max_tokens=0,
+                 node="", extra=""):
         if reasoning_len:
             why = (f"思考内容有 {reasoning_len} 字，正文为空——"
                    f"max_tokens={max_tokens} 的预算被思维链吃光了")
         else:
             why = "中转返回了空正文与空思考内容（通道异常）"
-        super().__init__(f"模型输出为空：{why}"
-                         f"（finish_reason={finish_reason or '未返回'}）")
+        prefix = f"{node}节点：" if node else ""
+        super().__init__(f"{prefix}模型输出为空：{why}"
+                         f"（finish_reason={finish_reason or '未返回'}）{extra}")
         self.finish_reason = finish_reason
         self.reasoning_len = reasoning_len
         self.max_tokens = max_tokens
+        self.node = node
 
 
 # 中转网关掐断长连接（Cloudflare 524）、上游 5xx、限流：这些都值得退避重试
@@ -43,6 +46,12 @@ _FAST_FAIL_CODES = {400, 401, 403, 404, 422}
 # 思考模型会把 reasoning 也计入 max_tokens；8192 仍可能只得到长思考、没有正文。
 # 给一次更高预算的最终重试，避免直接把这种可恢复的截断报成空输出。
 _MAX_TOKENS_CAP = 16384
+
+# 空正文/被截断时，重试除了加预算还要收紧思考：思考会随预算一起膨胀，
+# 只加预算而不约束推理，往往还是同一结果。
+_CONCISE_NUDGE = (
+    "\n\n【输出效率】上一轮思考过长，正文被挤成空。请把思考控制在必要范围，"
+    "不要反复自我检查或罗列同义方案；确认要点后立刻输出最终JSON。")
 
 
 def _as_bool(value, default=None):
@@ -270,6 +279,9 @@ class OpenAICompatClient:
         self.timeout = int(cfg.get("timeout", 90))       # 单次请求的读超时
         self.total_timeout = int(cfg.get("total_timeout", 150))  # 含重试的总时长帽
         self.max_tokens = int(cfg.get("max_tokens", 4096))
+        self.max_tokens_cap = max(
+            self.max_tokens,
+            int(cfg.get("max_tokens_cap", _MAX_TOKENS_CAP) or _MAX_TOKENS_CAP))
         self.retries = max(1, int(cfg.get("retries", 3)))
         self.stream = _as_bool(cfg.get("stream"), True)
         self.reasoning_effort = str(cfg.get("reasoning_effort", "low")).strip().lower()
@@ -463,16 +475,18 @@ class OpenAICompatClient:
                   temperature=None, max_tokens=None) -> dict:
         """要模型输出 JSON，最多试 retries 次。
 
-        每次都「重申指令再要一遍」；疑似截断、正文为空、finish_reason=length
-        时把 max_tokens 翻倍——思考型模型的思维链也占预算，空正文往往不是
-        模型不会答，而是预算被思考吃光了，原样重试必然还是空。"""
+        空正文 / finish_reason=length / 疑似截断时：提高预算，并且收紧思考
+        ——思考型模型的思维链也占预算，空正文往往不是不会答，而是思考把
+        预算吃光了；只翻倍而不约束推理，思考会跟着预算一起膨胀，重试无效。"""
         reminder = "\n\n【再次提醒】请严格只输出一个合法的JSON对象，不要有任何其他文字。"
         base_mt = max_tokens or self.max_tokens
         mt = base_mt
+        system_use = system
+        starved = False          # 本轮是否发生过「思考吃光预算、正文为空」
         last_err = None
         for attempt in range(self.retries):
             res = self._chat_with_retry(
-                system, user + (reminder if attempt else ""),
+                system_use, user + (reminder if attempt else ""),
                 images=images, temperature=temperature, max_tokens=mt)
             text = res["content"]
             if text:
@@ -482,31 +496,24 @@ class OpenAICompatClient:
                     last_err = e
             else:
                 last_err = LLMEmptyOutput(res["finish_reason"],
-                                          len(res["reasoning"]), mt)
+                                          len(res["reasoning"]), mt, node_id)
+                if res["reasoning"]:
+                    starved = True
+                    system_use = system + _CONCISE_NUDGE
             if not text or res["finish_reason"] == "length" \
                     or _looks_truncated(text):
-                mt = min(max(mt * 2, base_mt * 2), _MAX_TOKENS_CAP)
-
-        # 空正文 + length 表示生成预算只够思考。到常规重试上限后，若尚未
-        # 到硬上限，再追加一次 cap 预算请求；这正是用户碰到的 8192→正文空场景。
-        if isinstance(last_err, LLMEmptyOutput) and last_err.finish_reason == "length" \
-                and mt < _MAX_TOKENS_CAP:
-            try:
-                res = self._chat_with_retry(
-                    system, user + reminder,
-                    images=images, temperature=temperature,
-                    max_tokens=_MAX_TOKENS_CAP)
-                if res["content"]:
-                    try:
-                        return _fix_latex_value(extract_json(res["content"]))
-                    except LLMError as e:
-                        last_err = e
-                else:
-                    last_err = LLMEmptyOutput(res["finish_reason"],
-                                              len(res["reasoning"]),
-                                              _MAX_TOKENS_CAP)
-            except LLMError as e:
-                last_err = e
+                mt = min(max(mt * 2, base_mt * 2), self.max_tokens_cap)
+        if isinstance(last_err, LLMEmptyOutput):
+            extra = ""
+            if starved and last_err.max_tokens >= self.max_tokens_cap:
+                extra = (f"。该模型推理占用过大：可在 config.json 提高 max_tokens_cap"
+                         f"（当前 {self.max_tokens_cap}，模型需支持更大输出），"
+                         f"或换用非思考模型 / 拆分任务。")
+            last_err = LLMEmptyOutput(last_err.finish_reason,
+                                      last_err.reasoning_len,
+                                      last_err.max_tokens, node_id, extra)
+        elif isinstance(last_err, LLMError) and node_id:
+            last_err = LLMError(f"{node_id}节点：{last_err}")
         raise last_err
 
 

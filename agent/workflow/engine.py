@@ -148,7 +148,7 @@ class Workflow:
             if ctx.visits[cur] > node.max_visits:
                 ctx.add_error(node, f"访问次数超过上限({node.max_visits})，强制跳过")
                 ctx.emit_node(node, "error", note="超出访问上限")
-                cur = "report" if "report" in self.nodes else END
+                cur = "report" if "report" in self.nodes and cur != "report" else END
                 continue
 
             ctx.emit_node(node, "running")
@@ -159,7 +159,18 @@ class Workflow:
                 dur = int((time.time() - node_t0) * 1000)
                 ctx.emit_node(node, "error", note=str(e), dur_ms=dur)
                 ctx.add_error(node, str(e))
-                cur = "report" if "report" in self.nodes else END
+                cur = ("report" if "report" in self.nodes and node.node_id != "report"
+                       else END)
+                continue
+            except Exception as e:
+                # 大模型空输出、网络中断等非 NodeError 异常也要兜底：
+                # 已跑出的部分内容仍要生成报告，不能让整页只剩一条报错。
+                dur = int((time.time() - node_t0) * 1000)
+                msg = str(e) or type(e).__name__
+                ctx.emit_node(node, "error", note=msg, dur_ms=dur)
+                ctx.add_error(node, msg)
+                cur = ("report" if "report" in self.nodes and node.node_id != "report"
+                       else END)
                 continue
 
             dur = int((time.time() - node_t0) * 1000)

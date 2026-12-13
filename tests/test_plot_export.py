@@ -51,7 +51,8 @@ class NormalizeLatexFenceTest(unittest.TestCase):
         self.assertEqual(normalize_latex("孤立的 \\( x"), "孤立的 \\( x\\)")
         # 围栏外保留老规则：命令前的重复反斜杠折半（正是这条规则会毁掉围栏里的 JSON）
         self.assertEqual(normalize_latex(r"\\times"), r"\times")
-        self.assertEqual(normalize_latex(r"行内 \\( y \\)"), r"行内 \\( y \\)")
+        # 双重转义的定界符必须折回单个反斜杠，否则 KaTeX 认不出、整段显示裸 TeX
+        self.assertEqual(normalize_latex(r"行内 \\( y \\)"), r"行内 \( y \)")
 
     def test_fence_indented_is_still_a_fence(self):
         md = "  ```json\n  {\"a\": \"\\\\(1\\\\)\"}\n  ```"

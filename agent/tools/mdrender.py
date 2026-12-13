@@ -34,6 +34,11 @@ _CTRL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 # 二次转义的 \\frac 折回单个 \（KaTeX 把 \\ 当换行，命令名会变裸文本）
 _BS_CMD = re.compile(r"(\\+)(?=[A-Za-z])")
 
+# 模型有时把行内公式定界符写成 \\( ... \\)（JSON 双重转义后残留两个反斜杠）。
+# KaTeX 只认 \( ... \)，不折回就整段显示裸 TeX。
+_DOUBLE_DELIM = re.compile(r"\\\\([()\[\]])")
+_DOUBLE_SPACE = re.compile(r"\\\\([;,!])")
+
 
 def repair_latex_controls(s: str) -> str:
     """把『控制符+命令残体』还原成 LaTeX 命令（值层修复，JSON 解析后调用）。"""
@@ -92,6 +97,8 @@ def normalize_latex(s: str) -> str:
         if in_fence:                             # 围栏内：JSON/代码，一个字符都别改
             out.append(ln)
             continue
+        ln = _DOUBLE_DELIM.sub(r"\\\1", ln)
+        ln = _DOUBLE_SPACE.sub(r"\\\1", ln)
         ln = repair_latex_controls(ln)
         ln = _BS_CMD.sub(lambda m: "\\" * ((len(m.group(1)) + 1) // 2), ln)
         ln = _CTRL_CHARS.sub("", ln)

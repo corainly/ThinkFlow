@@ -31,6 +31,9 @@ DEFAULTS = {
     "timeout": 90,        # 单次大模型调用超时（秒）
     "total_timeout": 150,  # 含重试的总时长上限（秒）
     "max_tokens": 4096,
+    # 重试加预算的硬上限（思考型模型的 reasoning 也计入）：模型支持更大
+    # 输出时可调高；到上限仍空正文会报出带节点名的明确错误。
+    "max_tokens_cap": 8192,
     "stream": True,       # 流式请求；中转不支持时客户端自动退回非流式
     "max_repairs": 2,     # 审查-修复循环上限
 }

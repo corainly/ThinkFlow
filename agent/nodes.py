@@ -81,26 +81,99 @@ def _clip(text, n=60):
     return text[:n] + "…" if len(text) > n else text
 
 
+_TEX_ARITY = {
+    "frac": 2, "dfrac": 2, "tfrac": 2, "cfrac": 2,
+    "sqrt": 1, "vec": 1, "overline": 1, "underline": 1, "hat": 1,
+    "bar": 1, "text": 1, "mathrm": 1, "mathbf": 1, "mathit": 1,
+    "operatorname": 1, "left": 1, "right": 1,
+}
+_TEX_CMD = re.compile(r"\\([A-Za-z]+|.)")
+
+
+def _safe_tex_cut(s: str, n: int) -> str:
+    """返回 s 的前缀（≤n）：结构完整、不会把 LaTeX 命令或参数组切成半截。
+
+    扫描时维护“未满足的参数需求”：\\frac 要两个参数、\\vec/\\sqrt 要一个；
+    只有在需求清零后的顶层位置才是安全落点。找不到落点就返回空串。"""
+    pending = []          # [[还需几个参数, 命令起始位置], ...]
+    last_safe = 0
+    i, m = 0, len(s)
+
+    while i < m:
+        ch = s[i]
+        if ch == "\\":
+            mt = _TEX_CMD.match(s, i)
+            if not mt:
+                i += 1
+                continue
+            if pending:
+                pending[-1][0] -= 1
+                if pending[-1][0] == 0:
+                    pending.pop()
+            name = mt.group(1)
+            arity = _TEX_ARITY.get(name, 0)
+            if arity:
+                pending.append([arity, i])
+            i = mt.end()
+            if not pending and i <= n:
+                last_safe = i
+            continue
+        if ch == "{":
+            depth, j = 1, i + 1
+            while j < m and depth:
+                if s[j] == "{":
+                    depth += 1
+                elif s[j] == "}":
+                    depth -= 1
+                j += 1
+            if depth:                 # 组没闭合：从这里往后都不能要
+                break
+            if pending:
+                pending[-1][0] -= 1
+                if pending[-1][0] == 0:
+                    pending.pop()
+            i = j
+            if not pending and i <= n:
+                last_safe = i
+            continue
+        if ch == "}":                 # 多余的右括号：截到这里为止
+            break
+        if ch.isspace():
+            i += 1
+            continue
+        if pending and ch not in "=+-*/<>≤≥":
+            # 无花括号的单参数写法：\vec N、\sqrt x
+            pending[-1][0] -= 1
+            if pending[-1][0] == 0:
+                pending.pop()
+        i += 1
+        if not pending and i <= n:
+            last_safe = i
+
+    cut = s[:last_safe].rstrip(" \\=+-*/，,；;、。：:")
+    return cut
+
+
 def _clip_formula(text, n):
     """截断长文本，但不把 \\(...\\) 公式拦腰砍断——
-    留下孤立的 \\( 时 KaTeX 会把后面的内容全当成公式，页面直接崩。"""
+    留下孤立的 \\( 时 KaTeX 会把后面的内容全当成公式，页面直接崩。
+    同时避开 LaTeX 命令与参数组内部，避免 `\\sin\\ang` 这类非法命令。"""
     s = str(text or "").strip()
     if len(s) <= n:
         return s
-    cut = s[:n]
+    cut = _safe_tex_cut(s, n)
+    if not cut:
+        return "…"
     for op, cl in (("\\(", "\\)"), ("\\[", "\\]"), ("$$", "$$")):
-        guard = 0
-        while cut.count(op) > cut.count(cl) and guard < 20:
-            guard += 1
-            idx = cut.rfind(op)
-            if idx <= 0:
-                break
-            cut = cut[:idx]
+        if cut.count(op) > cut.count(cl):
+            # 结构已经截成完整前缀，直接把公式闭合，别把 \( 留成孤儿
+            cut = cut.rstrip() + " " + cl
     # 收尾只清理空白和中文标点：rstrip 英文括号会把完整的 \) 削坏
     cut = cut.rstrip(" \t，,、；;：:（「")
     if cut.endswith("\\"):
         cut = cut[:-1].rstrip(" \t，,、；;：:")
     return cut + "…"
+
 
 
 def _require(data, keys, node_name):
@@ -295,10 +368,10 @@ class KnowledgeNode(BaseNode):
             "cards": [{
                 "title": str(c.get("title", ""))[:40] or "知识卡片",
                 "summary": _clip_formula(c.get("summary", ""), 300),
-                "formulas": [str(f)[:80] for f in (c.get("formulas") or [])][:4],
-                "example_tip": str(c.get("example_tip", ""))[:120],
+                "formulas": [_clip_formula(f, 120) for f in (c.get("formulas") or [])][:4],
+                "example_tip": _clip_formula(c.get("example_tip", ""), 120),
             } for c in (data.get("cards") or [])[:3]],
-            "misconceptions": [str(x)[:80] for x in (data.get("misconceptions") or [])][:4],
+            "misconceptions": [_clip_formula(x, 80) for x in (data.get("misconceptions") or [])][:4],
             "supplement": _clip_formula(data.get("supplement", ""), 300),
             "kb_titles": [h["title"] for h in hits],
         }
