@@ -8,6 +8,7 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 # 不依赖首次启动联网下载。KaTeX（web/vendor/katex）随 web/ 一起打包，
 # 公式渲染在离线机器上也能工作。
 datas = [
+    (os.path.join(ROOT, "agent", "data"), os.path.join("agent", "data")),
     (os.path.join(ROOT, "web"), "web"),
     (os.path.join(ROOT, "textbooks"), "textbooks"),
     (os.path.join(ROOT, "examples"), "examples"),
