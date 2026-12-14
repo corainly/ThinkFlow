@@ -19,9 +19,8 @@ jobs:
   windows:
     name: windows-${{ matrix.arch }}
     runs-on: ${{ matrix.runs-on }}
-    # windows-11-arm64 是预览 runner，排队动辄半小时以上；
-    # 打 tag 时先只出 x64/x86，需要 arm64 就在 Actions 页面手动 Run workflow
-    if: github.event_name == 'workflow_dispatch' || matrix.arch != 'arm64'
+    # windows-11-arm64 是预览 runner，排队动辄半小时以上，暂不纳入自动构建；
+    # 这里先在 x64 / 386 两个架构上出包。
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -33,9 +32,6 @@ jobs:
           - arch: "386"
             runs-on: windows-latest
             py: x86
-          - arch: arm64
-            runs-on: windows-11-arm64
-            py: arm64
 
     steps:
       - uses: actions/checkout@v4
@@ -121,7 +117,6 @@ jobs:
           go build -trimpath -ldflags "-H windowsgui -s -w" -o ../dist/ThinkFlow-${{ matrix.arch }}.exe .
 
       - name: 打安装包
-        if: matrix.arch != 'arm64'
         run: |
           choco install nsis -y --no-progress
           $root = (Get-Location).Path

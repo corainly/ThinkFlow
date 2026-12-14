@@ -115,8 +115,8 @@ python -m pip install pyinstaller -r requirements.txt
 build\build.ps1 -Arch amd64
 ```
 
-CI 配置在 `.github/workflows/build.yml`：推 `v*` tag 自动产出 amd64 与 386 的单文件 exe
-与 NSIS 安装包，并附上 KaTeX/PDF.js 资源完整性检查；arm64 需手动触发。
+CI 配置在 `.github/workflows/build.yml`：推 `v*` tag 或推送演示分支自动产出 amd64 与 386 的单文件 exe
+与 NSIS 安装包，并附上 KaTeX/PDF.js 资源完整性检查；arm64 暂不自动构建。
 
 ## 技术构成
 
