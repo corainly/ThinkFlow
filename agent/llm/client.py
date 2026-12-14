@@ -437,7 +437,8 @@ class OpenAICompatClient:
         last_err = None
         deadline = time.monotonic() + self.total_timeout
         for attempt in range(self.retries):
-            if time.monotonic() > deadline:
+            # total_timeout=0 表示预算已耗尽：>= 避免同一时钟刻度内仍发出一次请求
+            if time.monotonic() >= deadline:
                 break
             try:
                 return self._chat_once(system, user, images, temperature,
