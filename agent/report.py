@@ -35,8 +35,10 @@ def assemble_report(ctx, partial=False) -> str:
     sub = " · ".join(x for x in (u.get("subject"), u.get("topic"),
                                   u.get("question_type"), u.get("difficulty")) if x)
     if sub:
-        L.append("> {} ｜ {}".format(sub,
-                  datetime.now().strftime("%Y年%m月%d日 %H:%M")))
+        # 不用含中文的 strftime 格式串：Windows 非中文区域设置下会抛 UnicodeEncodeError
+        n = datetime.now()
+        L.append("> {} ｜ {}年{:02d}月{:02d}日 {:02d}:{:02d}".format(
+            sub, n.year, n.month, n.day, n.hour, n.minute))
         L.append("")
     if mode != "online":
         L.append("*离线演示 · 内置示例数据；配置大模型 API 后即为真实求解*")
