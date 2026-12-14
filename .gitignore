@@ -30,3 +30,6 @@ Thumbs.db
 
 # 教材抽取中间产物（可由 PDF 重新生成，不进仓库/安装包）
 textbooks/知识索引/工具/_work/
+
+# 在线下载的大体积课本（首次打开缓存，不进仓库/安装包）
+textbooks_cache/

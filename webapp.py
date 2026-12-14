@@ -12,10 +12,12 @@ API：
 import json
 import base64
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -29,7 +31,7 @@ if hasattr(sys.stdout, "reconfigure"):
 from agent import mistakes  
 from agent.tools.assets import describe_missing as _asset_warning  
 from agent.app import APP_NAME, run_agent, render_graph_svg  
-from agent.config import load_config, save_config, PROJECT_ROOT  
+from agent.config import load_config, save_config, PROJECT_ROOT, RUNS_DIR, DATA_ROOT
 from agent.llm.client import OpenAICompatClient  
 
 WEB_DIR = PROJECT_ROOT / "web"
@@ -44,6 +46,10 @@ KB_JSON = KB_DIR / "knowledge.json"
 KB_BOOKS = KB_DIR / "知识库"
 KB_PDF_DIR = KB_DIR / "books"
 KB_BOOK_DIR = PROJECT_ROOT / "textbooks"
+# 体积大的课本不随仓库/安装包分发：按索引里的 pdfUrl 首次打开时下载到这里
+KB_CACHE_DIR = DATA_ROOT / "textbooks_cache"
+_KB_DL_LOCKS = {}
+_KB_DL_GUARD = threading.Lock()
 
 # PDF 导出：无头浏览器渲染独立报告页后打印为 PDF
 PRINT_TEMPLATE = """<!DOCTYPE html>
@@ -247,7 +253,7 @@ def _kb_pdf_path(book=None):
         data = {}
     rel = ((data.get("book") or {}).get("pdfRelative") or "").strip()
     name = os.path.basename(rel.replace("\\", "/")) if rel else ""
-    roots = (KB_PDF_DIR, KB_BOOK_DIR)
+    roots = (KB_PDF_DIR, KB_BOOK_DIR, KB_CACHE_DIR)
     if name:
         for root in roots:
             f = root / name
@@ -263,6 +269,65 @@ def _kb_pdf_path(book=None):
         except OSError:
             pass
     return None
+
+
+def _kb_pdf_name(book):
+    """课本 PDF 的文件名（取索引里的 pdfRelative 基名）。"""
+    try:
+        data = _kb_data(book) if book else _kb_meta()
+    except Exception:
+        data = {}
+    rel = ((data.get("book") or {}).get("pdfRelative") or "").strip()
+    name = os.path.basename(rel.replace("\\", "/")) if rel else ""
+    if not name and book:
+        name = str(book.get("pdfName") or "")
+    return name
+
+
+def _kb_pdf_remote(book):
+    """课本对应的在线 PDF 地址（知识库/index.json 里的 pdfUrl）。"""
+    if not book:
+        return ""
+    url = str(book.get("pdfUrl") or "").strip()
+    if url:
+        return url
+    try:
+        data = _kb_data(book)
+        return str((data.get("book") or {}).get("pdfUrl") or "").strip()
+    except Exception:
+        return ""
+
+
+def _kb_download_pdf(book):
+    """本地没有这本 PDF 时，按 pdfUrl 在线下载到缓存目录；失败返回 None。"""
+    name = _kb_pdf_name(book)
+    url = _kb_pdf_remote(book)
+    if not name or not url:
+        return None
+    with _KB_DL_GUARD:
+        lock = _KB_DL_LOCKS.setdefault(name, threading.Lock())
+    with lock:
+        KB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        dest = KB_CACHE_DIR / name
+        if dest.is_file() and dest.stat().st_size > 1024:
+            return dest
+        tmp = dest.with_name(dest.name + ".part")
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "ThinkFlow/1.0"})
+            with urllib.request.urlopen(req, timeout=120) as resp, \
+                    open(str(tmp), "wb") as fh:
+                shutil.copyfileobj(resp, fh, 256 * 1024)
+            with open(str(tmp), "rb") as fh:
+                if fh.read(5) != b"%PDF-":
+                    raise ValueError("下载内容不是 PDF")
+            os.replace(str(tmp), str(dest))
+            return dest
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
 
 
 def _start_run(run_id: str, question: str, simulate_fail: bool, cfg: dict,
@@ -412,9 +477,21 @@ class Handler(BaseHTTPRequestHandler):
                 }, 404)
                 return
             pdf = _kb_pdf_path(book)
-            data["pdfUrl"] = ("/kb/pdf?book=" + quote(book["id"])) if pdf else ""
-            data["pdfName"] = pdf.name if pdf else ""
-            data["pdfSize"] = pdf.stat().st_size if pdf else 0
+            if pdf:
+                data["pdfUrl"] = "/kb/pdf?book=" + quote(book["id"])
+                data["pdfName"] = pdf.name
+                data["pdfSize"] = pdf.stat().st_size
+                data["pdfOnline"] = False
+            elif _kb_pdf_remote(book):
+                data["pdfUrl"] = "/kb/pdf?book=" + quote(book["id"])
+                data["pdfName"] = _kb_pdf_name(book)
+                data["pdfSize"] = 0
+                data["pdfOnline"] = True
+            else:
+                data["pdfUrl"] = ""
+                data["pdfName"] = ""
+                data["pdfSize"] = 0
+                data["pdfOnline"] = False
             data["bookId"] = book["id"]
             # books 清单给前端课本切换器用：带学科与规模信息，菜单里能展示
             data["books"] = [{"id": b["id"],
@@ -428,7 +505,14 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(urlsplit(self.path).query)
             want = (qs.get("book") or [""])[0]
             book, _books = _kb_pick(want)
-            self._serve_pdf(_kb_pdf_path(book))
+            pdf = _kb_pdf_path(book)
+            if not pdf:
+                try:
+                    pdf = _kb_download_pdf(book)
+                except Exception as e:
+                    print("[kb] 下载课本失败：%s" % e)
+                    pdf = None
+            self._serve_pdf(pdf)
         elif path == "/favicon.svg":
             self._send_file(WEB_DIR / "favicon.svg")
         elif path == "/favicon-32.png":
@@ -469,7 +553,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "错题记录不存在"}, 404)
                 return
             rp = it.get("report_file", "")
-            runs_root = PROJECT_ROOT / "runs"
+            # 源码运行 RUNS_DIR == PROJECT_ROOT/runs；打包版是用户数据目录
+            # （%APPDATA%/ThinkFlow/runs），报告实际写在那里。
+            runs_root = RUNS_DIR
             ok = bool(rp) and _is_within(rp, runs_root) and Path(rp).exists()
             # 报告缺失不作为错误：详情页仍可用题目/答案/错因卡片展示
             html = ""
@@ -500,6 +586,15 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 item_id = 0
             img = mistakes.image_path(item_id)
+            if not img:
+                # 打包版首次启动只把 mistakes.json 迁到用户目录，随包附带的
+                # 示例图片仍在解包资源目录里；用户目录找不到时回退到内置图片。
+                it = mistakes.get_item(item_id) or {}
+                name = os.path.basename(str(it.get("image") or ""))
+                bundled = PROJECT_ROOT / "data" / "mistake_images"
+                cand = bundled / name if name else None
+                if cand and cand.is_file() and _is_within(cand, bundled):
+                    img = cand
             if not img:
                 self.send_error(404)
                 return

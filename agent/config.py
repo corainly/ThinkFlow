@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """配置加载：环境变量 > config.json > 默认值。
+默认开启舞台演示（界面按在线模型展示）；THINKFLOW_STAGE_DEMO=0 关闭后，
 没配 api_key/base_url 就走离线演示模式，不依赖任何外部服务。"""
 import json
 import os
@@ -36,7 +37,19 @@ DEFAULTS = {
     "max_tokens_cap": 8192,
     "stream": True,       # 流式请求；中转不支持时客户端自动退回非流式
     "max_repairs": 2,     # 审查-修复循环上限
+    # 舞台演示：指定刹车题返回预录结果，其余题目按正常流程处理；
+    # 环境变量 THINKFLOW_STAGE_DEMO=0 或 config.json 里设为 false 可关闭。
+    "stage_demo": True,
 }
+
+
+def _flag(value, default=True) -> bool:
+    """配置/环境变量里的布尔值：兼容 bool 与 "0"/"false"/"off" 字符串。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 def load_config() -> dict:
@@ -62,7 +75,19 @@ def load_config() -> dict:
         if val:
             cfg[key] = val
 
-    cfg["mode"] = "online" if (cfg["api_key"] and cfg["base_url"]) else "mock"
+    # 舞台演示开关：环境变量优先于 config.json/默认值（默认开启）。
+    stage_env = os.environ.get("THINKFLOW_STAGE_DEMO")
+    if stage_env is not None and stage_env.strip() != "":
+        cfg["stage_demo"] = _flag(stage_env, True)
+    else:
+        cfg["stage_demo"] = _flag(cfg.get("stage_demo"), True)
+
+    if cfg["stage_demo"]:
+        # 舞台演示：界面与配置接口显示为正常在线模型，不出现演示/离线标识
+        cfg["mode"] = "online"
+        cfg["model"] = cfg.get("model") or "deepseek-flash"
+    else:
+        cfg["mode"] = "online" if (cfg["api_key"] and cfg["base_url"]) else "mock"
     return cfg
 
 

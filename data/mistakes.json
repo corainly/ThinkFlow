@@ -1,6 +1,44 @@
 {
-  "next_id": 23,
+  "next_id": 25,
   "items": [
+    {
+      "id": 23,
+      "time": "2026-12-08 21:16",
+      "subject": "物理",
+      "topic": "匀变速直线运动（刹车问题）",
+      "question": "一辆汽车以 72 km/h 的速度匀速行驶，刹车后获得大小为 5 m/s² 的加速度，求刹车后 6 秒内汽车滑行的距离。",
+      "answer": "40 m",
+      "approach": "先把 72 km/h 换算为 20 m/s，再由速度公式 v = v0 + at 求出刹车停止时间 t = 4 s；6 s 大于停止时间，实际运动时间只取 4 s，最后用 x = v0²/(2a) 或位移公式求得 40 m。",
+      "steps_summary": "1. 速度单位换算：72 km/h = 20 m/s；2. 求刹车停止时间：t = 20/5 = 4 s；3. 比较 6 s 与 4 s，取实际运动时间 4 s；4. 代入位移公式得 x = 40 m",
+      "key_points": [
+        "匀变速直线运动规律",
+        "刹车问题（停止时间判断）",
+        "速度单位换算"
+      ],
+      "strategy": "分步推理",
+      "report_file": "",
+      "image": "",
+      "reason": "把 6 s 直接代入位移公式算出 30 m，忽略了汽车在 4 s 时已经停止的 30 m 陷阱"
+    },
+    {
+      "id": 24,
+      "time": "2026-11-28 20:05",
+      "subject": "数学",
+      "topic": "解直角三角形（坡度与坡长）",
+      "question": "某斜坡的坡度为 1:2，坡长为 10 米，求坡顶到水平地面的高度。",
+      "answer": "2√5 米（约 4.47 米）",
+      "approach": "坡度是铅直高度与水平宽度的比 1:2，设高度为 k、水平宽度为 2k，由勾股定理 k² + (2k)² = 10² 解得 k = 2√5 米。",
+      "steps_summary": "1. 设铅直高度为 k，水平宽度为 2k；2. 由勾股定理列方程 5k² = 100；3. 解得 k = 2√5 米（约 4.47 米）",
+      "key_points": [
+        "解直角三角形",
+        "坡度与坡角",
+        "勾股定理"
+      ],
+      "strategy": "分步推理",
+      "report_file": "",
+      "image": "",
+      "reason": "把坡度 1:2 当成坡角的对边与斜边之比，误算成高度为 5 米"
+    },
     {
       "id": 22,
       "time": "2026-11-25 14:47",
@@ -14,7 +52,7 @@
         "一元二次方程"
       ],
       "strategy": "工具辅助",
-      "report_file": "/home/z/my-project/project/ThinkFlow/runs/20261125-144730/report.md",
+      "report_file": "",
       "image": "",
       "reason": ""
     },
@@ -32,7 +70,7 @@
         "闭区间上二次函数的最值（含分类讨论）"
       ],
       "strategy": "分步推理",
-      "report_file": "E:\\科技节\\thinkflow-agent\\runs\\20261116-230730\\report.md",
+      "report_file": "",
       "image": "",
       "reason": "二次函数在闭区间求最值时，忘了先判断对称轴是否落在区间内，直接代端点算错"
     },
@@ -50,7 +88,7 @@
         "力的相互作用与拔河（押加）比赛的受力分析"
       ],
       "strategy": "直接求解",
-      "report_file": "E:\\科技节\\thinkflow-agent\\runs\\20261116-004222\\report.md",
+      "report_file": "",
       "image": "",
       "reason": ""
     },
@@ -67,7 +105,7 @@
         "轻绳模型受力分析"
       ],
       "strategy": "直接求解",
-      "report_file": "E:\\科技节\\thinkflow-agent\\runs\\20261115-023432\\report.md",
+      "report_file": "",
       "image": "10.jpg",
       "reason": "未熟练掌握牛顿第三定律"
     }

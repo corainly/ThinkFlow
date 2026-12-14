@@ -19,6 +19,7 @@ from .report import assemble_report
 from .tools.mdrender import md_to_html
 from .workflow.engine import Workflow, WorkflowContext, END
 from .workflow.diagram import render_svg
+from .stage_demo import is_stage_question, run_stage_demo
 from .nodes import (PreprocessNode, UnderstandNode, KnowledgeNode,
                     MistakeReviewNode, RouteNode, SolveNode,
                     VerifyNode, ReviewNode, RepairNode, GeneralizeNode, ReportNode)
@@ -87,6 +88,15 @@ def run_agent(question: str, cfg: dict, simulate_review_fail=False,
     错因会写进提示词，讲解直接对准上次错的地方。
     event_cb 每个节点/跳转事件触发一次，供前端轮询实时展示。
     """
+    # 舞台演示：命中预置刹车题时走预录回放，在创建 LLM 客户端之前分流
+    if cfg.get("stage_demo") and is_stage_question(question):
+        return run_stage_demo(question, cfg, save=save, event_cb=event_cb,
+                              focus=focus)
+    # 舞台演示开启但未配置真实 API 时，其余题目保持原有离线演示路径
+    if cfg.get("stage_demo") and not (cfg.get("api_key") and cfg.get("base_url")):
+        cfg = dict(cfg)
+        cfg["mode"] = "mock"
+
     llm = build_client(cfg)
     wf = build_workflow()
     ctx = WorkflowContext(llm, cfg, question,

@@ -12,7 +12,8 @@
    "sections": 19,
    "points": 107,
    "pages": 134,
-   "label": "物理 · 必修 第一册"
+   "label": "物理 · 必修 第一册",
+   "pdfName": "普通高中教科书·物理必修 第一册-2.pdf"
   },
   {
    "id": "math-1",
@@ -24,7 +25,9 @@
    "sections": 24,
    "points": 130,
    "pages": 270,
-   "label": "数学 · 必修 第一册（A版）"
+   "label": "数学 · 必修 第一册（A版）",
+   "pdfUrl": "https://gitcode-user-img.obs.cn-north-4.myhuaweicloud.com/cf/ed/c9187f65e72d9bc567bc01bd5beccf79b2f93e5441ead0b3a11b19e7d5416ec5.png?response-content-type=application/pdf",
+   "pdfName": "普通高中教科书·数学（A版）必修 第一册.pdf"
   }
  ]
 }

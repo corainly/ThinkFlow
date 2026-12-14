@@ -238,6 +238,8 @@ class TestConfigSave(unittest.TestCase):
         import tempfile, os
         tmp = Path(tempfile.mkdtemp(dir=PROJECT_ROOT / "runs"))
         old_path = cfgmod.CONFIG_PATH
+        old_stage = os.environ.get("THINKFLOW_STAGE_DEMO")
+        os.environ["THINKFLOW_STAGE_DEMO"] = "0"   # 本用例验证关闭舞台演示时的在线/离线切换
         cfgmod.CONFIG_PATH = tmp / "config.json"
         try:
             saved = cfgmod.save_config({
@@ -259,6 +261,10 @@ class TestConfigSave(unittest.TestCase):
             self.assertEqual(loaded["mode"], "online")
         finally:
             cfgmod.CONFIG_PATH = old_path
+            if old_stage is None:
+                os.environ.pop("THINKFLOW_STAGE_DEMO", None)
+            else:
+                os.environ["THINKFLOW_STAGE_DEMO"] = old_stage
             for p in tmp.iterdir():
                 p.unlink()
             tmp.rmdir()
